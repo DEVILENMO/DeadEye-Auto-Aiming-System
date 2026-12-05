@@ -70,7 +70,7 @@ Ultralytics export metadata (names/imgsz/end2end) disambiguates first; without m
 
 ### 专用检测器：AimLab 颜色检测 / Dedicated detector: AimLab color detection（`aimlab_color_detector.py`）
 
-针对 AimLab 目标球的专用检测器，作为 YoloDetector 之外的第二选择出现在 UI 检测模块列表中。三个颜色槽位与游戏内设置一一对应（默认 / 命中 / 未命中目标颜色，默认值蓝 `#00FFFF` / 金 `#EDC709` / 蓝 `#00FFFF`，按 hex 标定色相中心 ± 容差）。原理：RGB 转 HSV 后对启用的颜色槽位做 `inRange` 掩码合并，饱和度 / 明度下限排除灰白棋盘格背景，绿色横条（H≈60）因色相相距较远被天然排除；`connectedComponentsWithStats` 给出外接框，再按圆形度过滤（长宽比 ≤1.6、填充率 ≥0.55）剔除辉光光晕与地面反光条。
+针对 AimLab 目标球的专用检测器，作为 YoloDetector 之外的第二选择出现在 UI「检测」段的模块列表中。三个颜色槽位与游戏内设置一一对应（默认 / 命中 / 未命中目标颜色，默认值蓝 `#00FFFF` / 金 `#EDC709` / 蓝 `#00FFFF`，按 hex 标定色相中心 ± 容差）。原理：RGB 转 HSV 后对启用的颜色槽位做 `inRange` 掩码合并，饱和度 / 明度下限排除灰白棋盘格背景，绿色横条（H≈60）因色相相距较远被天然排除；`connectedComponentsWithStats` 给出外接框，再按圆形度过滤（长宽比 ≤1.6、填充率 ≥0.55）剔除辉光光晕与地面反光条。
 
 实测：640×640 单帧约 1.8 ms（约为神经网络后端的千分之一量级），真实截图上精确检出单一球体。可配置项：青 / 黄开关、最小面积、饱和度 / 明度下限、圆形度阈值。
 
@@ -91,7 +91,7 @@ A dedicated detector for AimLab target balls, listed alongside YoloDetector in t
 
 - **帧间匹配**：匈牙利算法（`scipy.linear_sum_assignment`）求解**向量化 IoU 代价矩阵**（尺度无关，角点曼哈顿距离的替代），叠加**类别门控 + IoU 门控**（跨类别/重叠不足不参与关联）；匹配基于 **KF 预测框**进行，运动目标的关联因此更稳。
 - **卡尔曼滤波**：每目标一个 8 维等速 KF（中心 + 尺寸 + 速度，numpy 实现，`BoxKalmanFilter`）。它平滑观测噪声，在漏检期间推进目标位置，**速度状态**则直接交给执行层做前馈。
-- **目标生命周期**（UI「追踪参数」面板可调）：`漏检保留帧数`（默认 5，期间 ID 不变）、`确认命中帧数`（默认 1，抑制单帧误检）、`匹配 IoU 门控`（默认 0.3）。三者共同消除了单帧漏检造成的 ID 跳变。
+- **目标生命周期**（UI「追踪」段可调）：`漏检保留帧数`（默认 5，期间 ID 不变）、`确认命中帧数`（默认 1，抑制单帧误检）、`匹配 IoU 门控`（默认 0.3）。三者共同消除了单帧漏检造成的 ID 跳变。
 - **开销**：关联为微秒级（IoU 矩阵向量化 + 线性分配），远低于单帧检测耗时。
 
 - **Association**: Hungarian assignment (`scipy.linear_sum_assignment`) over a **vectorized IoU cost matrix** (scale-invariant, replacing corner Manhattan distance) with **class + IoU gating**; association runs on **KF-predicted boxes**, which keeps moving targets matched steadily.
@@ -127,6 +127,53 @@ Unified `update_targets(frame, target_list)` interface; ships the aim assist (`D
 
 The aim control law combines a deadband (terminal-jitter kill, sub-pixel capable), optional atan soft-saturation shaping (near-linear for small errors, smoothly capped for flicks), a dual-axis PID with the Y derivative off by default, continuous velocity-based gain scheduling, Kalman-velocity feed-forward, integral-rebound anti-windup and a px/frame output slew cap. Defaults mirror battle-tested tuning (see table above: Kp=Ki=0.3 integral-dominant, Kd=0.01/0, deadzone 1.5px, slew cap 15px/frame). All parameters are auto-generated UI fields.
 
+### 瞄准模式 / Aim modes
+
+执行段的「瞄准模式」下拉在两种控制律之间切换，**运行中可实时切换**（其余参数仍是下次启动生效）：
+
+| | 死锁模式 `lock` | 辅助吸附 `assist` |
+|---|---|---|
+| 控制律 | 双轴 PID（18 项参数） | 牵引 + 粘滞（4 项参数） |
+| 目标选择 | sticky：一次瞄准期间只跟一个目标 | 同左（两种模式共用） |
+| 生效范围 | 中心距离 > 框宽×`auto_aim_range_x` 不动 | 同一条范围门，此时语义是**吸附圈** |
+
+**目标生命周期（两种模式共用）**：按下左键锁最近目标；按住期间准星挪到哪、目标出不出圈都不换，
+只有旧目标从列表里消失才换当前最近目标；**松开左键会清目标记忆**，再按下时重新锁最近目标
+（想换目标就松开再按）。
+
+#### 辅助吸附模式 / Aim assist adhesion mode
+
+```
+# 牵引（每帧）
+e     = 目标中心 − 准星
+e_eff = sign(e)·max(0, |e| − assist_rest_radius)   # 削减式静止带：没有它牵引会把准星吸到正中心
+pull  = e_eff · (1 − exp(−assist_pull · dt))        # dt 归一化，60↔300Hz 手感一致
+out   = clamp(pull, ±assist_max_speed)              # px/帧硬顶
+
+# 粘滞（仅 assist_stick > 0 且准星在目标框内）
+player = (pos − pos_prev) − last_injected           # 反推玩家自己的位移
+if |player| ≤ 200:                                  # 超阈值视为估计不可信（甩枪 / 丢帧）
+    n       = 单位向量(准星 − 目标中心)              # 背离中心方向
+    outward = player · n                            # >0 = 正在离开中心
+    if outward > 0: out −= assist_stick · outward · n   # 只衰减「离开」分量
+```
+
+| 参数 | 默认 | 范围 | 作用 |
+|---|---|---|---|
+| `assist_pull` | 6.0 | 0~30（1/s） | 牵引强度 |
+| `assist_max_speed` | 3.0 | 0.5~50（px/帧） | 牵引限速 |
+| `assist_rest_radius` | 4.0 | 0~30（px） | 牵引静止半径 |
+| `assist_stick` | 0.0 | 0~1 | 粘滞强度（0 = 关） |
+
+粘滞依赖 `move_mouse` 精确按注入量移动光标；驱动不精确时会有轻微漂移，所以默认关闭。
+
+Adhesion mode adds a gentle pull plus optional stickiness on top of the PID path, with only four
+parameters. The pull closes a fraction of the aim error per frame (dt-normalized, capped in px/frame)
+and never converges to the exact center because of the rest radius; stickiness only damps the
+*outward* component of the player's own motion, estimated as the crosshair delta minus what we
+injected ourselves. Both modes share the same sticky target lifecycle: one target per aim session,
+switch targets by releasing and pressing the left mouse button again.
+
 ## CUDA 部署与工具链 / CUDA Deployment & Toolchain
 
 Windows 下无需系统级 CUDA 配置：`deadeye/detection_module/cuda_env.py` 启动时自动注册 torch/lib 与 pip 安装 NVIDIA 包中的 CUDA DLL（CUDA 13 运行库由 torch 捆绑提供）。
@@ -136,7 +183,7 @@ python tools/export_yolo.py weights/model.pt --format onnx --imgsz 320   # pt ->
 python tools/convert_fp16.py weights/                                    # FP16 混合精度转换（体积减半，带加载自检）
 python tools/build_engines.py weights/*.onnx                             # 构建 TRT 引擎（timing cache + 元数据 sidecar）
 python tools/benchmark.py weights/ --engine --cpu                        # 后端基准对比
-python -m pytest tests/ -q                                               # 单元测试（53 项）
+python -m pytest tests/ -q                                               # 单元测试（122 项）
 ```
 
 - **引擎缓存**：sidecar JSON 记录类别名 / imgsz / end2end / 精度 / TRT 版本与 ONNX mtime，加载引擎即得全部解码参数，过期自动重建；TRT 11 精度跟随模型，FP16 引擎自动优先 `.fp16.onnx` 构建。
@@ -146,13 +193,15 @@ No system-level CUDA setup needed on Windows: `cuda_env.py` auto-registers CUDA 
 
 ## 使用指南 / Usage Guide
 
-1. 执行 `main.py` 启动图形界面：「启动配置」选择检测 / 输入 / 执行模块并填写参数（模型路径、置信度 / IoU、推理设备、追踪参数、控制律参数等在各模块参数区）；「运行控制」查看状态与 FPS，开始运行 / 暂停 / 继续。
+1. 执行 `main.py` 启动图形界面（Qt Widgets，深 / 浅 / 跟随系统主题，中英双语）：左栏是按数据流排序的四段流水线「输入 → 检测 → 追踪 → 执行」，点某一段在右侧配置该段的模块与参数（模型路径、置信度 / IoU、推理设备、追踪参数、控制律参数等）；底部运行条显示状态与 FPS，并提供「辅助瞄准 / 自动扳机」开关（未运行时即启动初始值）与开始运行 / 暂停 / 继续。
 2. 默认快捷键：`P` 暂停/继续；`O` 退出；`鼠标左键` 按住开启自动瞄准。
-3. 环境安装见 `requirements.txt`（宽松约束）或 `requirements-freeze.txt`（精确复现基准环境：Python 3.12 + torch 2.11 cu130 + TRT 11.4 + onnxruntime-gpu 1.31）。
+3. 执行段的「瞄准模式」下拉可在运行中切换：`死锁模式`（完整 PID 锁定）/ `辅助吸附`（牵引 + 粘滞，参数只有 4 项）。一次瞄准期间只跟一个目标，松开左键会清记忆、再按重新锁最近目标。
+4. 环境安装见 `requirements.txt`（宽松约束）或 `requirements-freeze.txt`（精确复现基准环境：Python 3.12 + torch 2.11 cu130 + TRT 11.4 + onnxruntime-gpu 1.31）。
 
-1. Run `main.py` to open the UI: pick detector / input / execution modules and their parameters (model path, conf/IoU, device, tracking and control-law settings); Run control shows status and FPS.
+1. Run `main.py` to open the UI (Qt Widgets, dark / light / follow-system theme, English & Chinese): the left rail lists the four pipeline stages in data-flow order (*Input → Detection → Tracking → Execution*); selecting one shows its module picker and parameters (model path, conf/IoU, device, tracking and control-law settings) on the right. The run bar shows status and FPS, hosts the Auto aim / Auto shoot switches (startup defaults while idle) and Start / Pause / Continue.
 2. Default hotkeys: `P` pause/resume, `O` exit, hold left mouse button to enable auto-aim.
-3. Install via `requirements.txt` (loose) or `requirements-freeze.txt` (exact reproduction of the benchmark environment).
+3. The Execution stage has an *Aim mode* dropdown that switches live between `Lock mode` (full PID lock) and `Aim assist` (pull + stickiness, four parameters). One target per aim session — release the left mouse button to clear the target memory and press again to re-lock the nearest target.
+4. Install via `requirements.txt` (loose) or `requirements-freeze.txt` (exact reproduction of the benchmark environment).
 
 ### 效果演示 / Demonstration
 
@@ -178,7 +227,7 @@ No system-level CUDA setup needed on Windows: `cuda_env.py` auto-registers CUDA 
 
 2. 截屏后端
 
-   旧版 `dxcam` 的 `AttributeError: module 'dxcam' has no attribute 'output_res'` 系其停止维护所致，已移除，改为 `windows-capture`（默认）→ `bettercam` → `mss` 自动降级链，UI 输入模块参数中可指定后端。
+   旧版 `dxcam` 的 `AttributeError: module 'dxcam' has no attribute 'output_res'` 系其停止维护所致，已移除，改为 `windows-capture`（默认）→ `bettercam` → `mss` 自动降级链，UI「输入」段可指定后端。
 
    - `windows-capture` 需 Windows 10 1903+；Windows 10 上系统强制显示捕获黄边框（Win11 可 `draw_border=False` 去除）。
    - bettercam（DXGI）要求显示缩放 100%，否则自动切换 `mss`。
