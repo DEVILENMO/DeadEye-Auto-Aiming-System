@@ -197,3 +197,121 @@ def test_hidden_control_stage_still_builds_the_mouse_controller(window):
         release = getattr(module, 'on_exit', None)
         if release is not None:
             release()
+
+
+# ------------------------------------------------------------ 瞄准开关的判定链
+
+class _FakeCore:
+    def __init__(self):
+        self.execution_modules = []
+        self.if_paused = False
+
+
+def test_aim_switch_is_or_of_runbar_switch_and_mouse_hold(window):
+    """常开开关与「按住左键」取或：玩家松一次左键不该把手动打开的开关顶掉。"""
+    controller = window.controller
+    controller.core = _FakeCore()
+    try:
+        controller.set_aim(True)                 # 运行条开关打开（常开）
+        assert window.run_bar._aim is True
+
+        # 游戏里的一次点击：按下 → 抬起
+        controller._aim_hold = True
+        controller._apply_aim_state()
+        assert window.run_bar._aim is True
+        controller._aim_hold = False
+        controller._apply_aim_state()
+        assert window.run_bar._aim is True, '松开左键不该关掉手动打开的常开开关'
+
+        controller.set_aim(False)                # 手动关掉
+        assert window.run_bar._aim is False
+    finally:
+        controller.core = None
+
+
+def test_aim_hold_toggles_when_no_switch(window):
+    controller = window.controller
+    controller.core = _FakeCore()
+    try:
+        controller.set_aim(False)
+        controller._aim_hold = True
+        controller._apply_aim_state()
+        assert window.run_bar._aim is True
+        controller._aim_hold = False
+        controller._apply_aim_state()
+        assert window.run_bar._aim is False
+    finally:
+        controller.core = None
+
+
+def test_click_on_our_own_ui_is_counted_as_blocked(window, monkeypatch):
+    """落在我们界面上的点击要被记成 blocked，而不是默默吞掉。"""
+    from pynput import mouse as pyn_mouse
+
+    import deadeye.ui.controller as ctrl
+
+    controller = window.controller
+    controller.core = _FakeCore()
+    before = dict(controller._aim_events)
+    window.show()   # _point_in_window 只在窗口可见时才做命中测试
+    # 命中测试：假装这个点最顶层的窗口就是我们自己
+    monkeypatch.setattr(ctrl, 'topmost_window_at',
+                        lambda x, y: int(controller._window().winId()))
+    try:
+        controller._on_click(100, 100, pyn_mouse.Button.left, True)
+        assert controller._aim_events['blocked'] == before['blocked'] + 1
+        assert controller._aim_events['press'] == before['press']
+        assert window.run_bar._aim is False
+    finally:
+        controller.core = None
+
+
+def test_aim_press_outside_our_window_turns_aim_on(window, monkeypatch):
+    """落在游戏上的点击（最顶层不是我们的窗口）必须能打开瞄准开关。"""
+    from pynput import mouse as pyn_mouse
+
+    import deadeye.ui.controller as ctrl
+
+    controller = window.controller
+    controller.core = _FakeCore()
+    # 命中测试：假装这个点最顶层的是游戏窗口（别的句柄）
+    monkeypatch.setattr(ctrl, 'topmost_window_at', lambda x, y: 999999)
+    try:
+        controller.set_aim(False)
+        controller._on_click(100, 100, pyn_mouse.Button.left, True)
+        assert controller._aim_events['press'] >= 1
+        assert window.run_bar._aim is True
+        controller._on_click(100, 100, pyn_mouse.Button.left, False)
+        assert window.run_bar._aim is False
+    finally:
+        controller.core = None
+
+
+def test_game_click_reaches_the_running_execution_module(window, monkeypatch):
+    """完整链路：游戏里的左键 → 瞄准开关 → 运行中的执行模块 enable_auto_aim。
+
+    这正是「按了左键却毫无反应」的那条链：旧实现按几何矩形判「点在界面上」，
+    玩家在屏幕中心开枪被判成点界面自己，开关永远打不开。
+    """
+    from pynput import mouse as pyn_mouse
+
+    import deadeye.ui.controller as ctrl
+    from deadeye.execution_module.auto_aim import DeadEyeAutoAimingModule
+
+    module = DeadEyeAutoAimingModule((640, 640))
+    controller = window.controller
+    controller.core = _FakeCore()
+    controller.core.execution_modules = [module]
+    monkeypatch.setattr(ctrl, 'topmost_window_at', lambda x, y: 999999)  # 游戏在前
+    try:
+        controller.set_aim(False)
+        assert module.enable_auto_aim is False
+
+        controller._on_click(100, 100, pyn_mouse.Button.left, True)
+        assert module.enable_auto_aim is True
+
+        controller._on_click(100, 100, pyn_mouse.Button.left, False)
+        assert module.enable_auto_aim is False
+    finally:
+        controller.core = None
+        module.mouse_controller = None

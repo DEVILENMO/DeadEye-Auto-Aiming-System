@@ -12,13 +12,15 @@
 """
 from __future__ import annotations
 
+import ctypes
 import inspect
 import os
 import threading
+from ctypes import wintypes
 from typing import Any
 
 from pynput import keyboard, mouse
-from PySide6.QtCore import QObject, QPoint, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QWidget
 
 from deadeye.base.configurable import ConfigurableMixin
@@ -39,6 +41,38 @@ DEFAULT_SELECTED = {
     'exec': 'DeadEyeAutoAimingModule',
     'control': 'SimpleMouseController',
 }
+
+
+# ---------------------------------------------------------------- Win32 命中测试
+# 「这个屏幕坐标上的点击是不是落在我们自己的界面上」必须按**实际叠放顺序**判断，
+# 不能只看窗口的几何矩形：窗口可能盖住游戏区（默认位置正好压住屏幕中心），
+# 而真正显示在最上层的是游戏窗口——这种点击是玩家在开枪，必须当成瞄准操作。
+
+class _POINT(ctypes.Structure):
+    _fields_ = [('x', wintypes.LONG), ('y', wintypes.LONG)]
+
+
+try:
+    _user32 = ctypes.WinDLL('user32', use_last_error=True)
+    _user32.WindowFromPoint.argtypes = [_POINT]
+    _user32.WindowFromPoint.restype = wintypes.HWND
+    _user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    _user32.GetAncestor.restype = wintypes.HWND
+except (AttributeError, OSError):  # 非 Windows 平台退化为「不拦截」
+    _user32 = None
+
+_GA_ROOTOWNER = 3
+
+
+def topmost_window_at(x: int, y: int) -> int:
+    """该屏幕坐标上最顶层的窗口句柄（0 = 取不到）。"""
+    if _user32 is None:
+        return 0
+    hwnd = _user32.WindowFromPoint(_POINT(int(x), int(y)))
+    if not hwnd:
+        return 0
+    root = _user32.GetAncestor(hwnd, _GA_ROOTOWNER)
+    return int(root or hwnd)
 
 
 class FpsSink:
@@ -139,6 +173,10 @@ class Controller(QObject):
         self._exiting = False
         self._last_paused: bool | None = None
         self._listeners: list = []
+        # 瞄准开关：运行条开关（常开）与「按住左键」分开记，取或后生效
+        self._aim_switch_on = False
+        self._aim_hold = False
+        self._aim_events = {'press': 0, 'release': 0, 'blocked': 0}
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -256,18 +294,31 @@ class Controller(QObject):
             return
         keys = {f.key for f in cls.get_config_spec()}
         stored = self.panel.params.get(cls.__name__, {})
-        self.run_bar.set_aim(bool(stored.get('enable_auto_aim', False)) if 'enable_auto_aim' in keys else False)
+        startup_aim = bool(stored.get('enable_auto_aim', False)) if 'enable_auto_aim' in keys else False
+        self._aim_switch_on = startup_aim
+        self.run_bar.set_aim(startup_aim)
         self.run_bar.set_shoot(bool(stored.get('enable_auto_shoot', False)) if 'enable_auto_shoot' in keys else False)
 
     def set_aim(self, on: bool) -> None:
+        """运行条开关：置「常开」状态（与「按住左键」取或，不互相覆盖）。"""
+        self._aim_switch_on = bool(on)
+        self._apply_aim_state()
+
+    def _apply_aim_state(self) -> None:
+        """有效瞄准状态 = 开关常开 or 左键按住。
+
+        取「或」而不是「最后一个事件说了算」：否则玩家在游戏里松一次左键，
+        就会把用户手动打开的常开开关顶掉。
+        """
+        effective = bool(self._aim_switch_on or self._aim_hold)
         module = self._aim_module()
         if module is not None:
-            module.enable_auto_aim = bool(on)
-            on = bool(module.enable_auto_aim)
+            module.enable_auto_aim = effective
+            effective = bool(module.enable_auto_aim)
         cls = self._exec_class()
         if cls is not None:
-            self.panel.params.setdefault(cls.__name__, {})['enable_auto_aim'] = bool(on)
-        self.run_bar.set_aim(bool(on))
+            self.panel.params.setdefault(cls.__name__, {})['enable_auto_aim'] = effective
+        self.run_bar.set_aim(effective)
         self._schedule_save()
 
     def set_shoot(self, on: bool) -> None:
@@ -422,11 +473,41 @@ class Controller(QObject):
         self.panel.set_all_states('running')
         self.run_bar.set_detail('')
         self._refresh_run_state()
+        self._warn_capture_covered()
 
         module = self._aim_module()
         if module is not None:
             self.run_bar.set_aim(bool(module.enable_auto_aim))
             self.run_bar.set_shoot(bool(module.enable_auto_shoot))
+
+    def _warn_capture_covered(self) -> None:
+        """抓取区域被自己的窗口盖住时提醒一次。
+
+        抓取区固定在屏幕中心，而 DeadEye 窗口默认就压在屏幕中心上——如果游戏
+        没在前台，检测器看到的是本界面而不是目标，表现就是「一直无目标」。
+        """
+        window = self._window()
+        if window is None or not window.isVisible():
+            return
+        camera = self.camera_module
+        view = getattr(camera, 'view_range', None)
+        if not view:
+            return
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return
+        size = screen.size()
+        cx = size.width() // 2
+        cy = size.height() // 2
+        top = topmost_window_at(cx, cy)
+        try:
+            ours = int(window.winId())
+        except (TypeError, ValueError):
+            return
+        if top and top == ours:
+            print(f'[提示] 抓取区域 ({cx - view[0] // 2},{cy - view[1] // 2}) '
+                  f'-({cx + view[0] // 2},{cy + view[1] // 2}) 正被 DeadEye 窗口盖住：'
+                  f'检测器会看到界面而不是目标。把游戏窗口置顶，或把本窗口移开屏幕中心。')
 
     def _on_failed(self, stage_id: str, message: str) -> None:
         self._starting = False
@@ -469,10 +550,23 @@ class Controller(QObject):
         return parent if isinstance(parent, QWidget) else None
 
     def _point_in_window(self, x: int, y: int) -> bool:
+        """这个屏幕坐标上的点击是不是落在我们自己的界面上（按实际叠放顺序判）。
+
+        旧实现只比几何矩形：窗口默认就压住屏幕中心，于是玩家在游戏里开枪的
+        点击（准星就在屏幕中心）全被判成「点界面自己」而丢掉——瞄准开关永远
+        打不开。改成问系统「这个点上最顶层的窗口是谁」，游戏在前时判定为游戏点击。
+        """
         window = self._window()
         if window is None or not window.isVisible():
             return False
-        return window.frameGeometry().contains(QPoint(x, y))
+        top = topmost_window_at(x, y)
+        if not top:
+            return False  # 取不到就当游戏点击，别再误伤玩家
+        try:
+            ours = int(window.winId())
+        except (TypeError, ValueError):
+            return False
+        return top == ours
 
     def _on_key_press(self, key) -> None:
         """按下不处理：系统按键重复会连发 press，只认 release。"""
@@ -503,8 +597,12 @@ class Controller(QObject):
         if self.core is None or self.core.if_paused:
             return
         if self._point_in_window(x, y):
-            return  # 点界面自己的按钮不算「按住瞄准」
-        self.set_aim(bool(pressed))
+            # 点在我们自己的界面上：那是 UI 操作，不算「按住瞄准」
+            self._aim_events['blocked'] += 1
+            return
+        self._aim_events['press' if pressed else 'release'] += 1
+        self._aim_hold = bool(pressed)
+        self._apply_aim_state()
 
     # ------------------------------------------------------------ 退出
     def is_exiting(self) -> bool:
@@ -518,6 +616,9 @@ class Controller(QObject):
         threading.Thread(target=self._teardown, daemon=True).start()
 
     def _teardown(self) -> None:
+        ev = self._aim_events
+        print(f'瞄准开关: 左键按下 {ev["press"]} 次 / 抬起 {ev["release"]} 次 / '
+              f'落在界面被拦 {ev["blocked"]} 次 / 常开开关 {"开" if self._aim_switch_on else "关"}')
         try:
             if self.core is not None:
                 self.core.on_exit()

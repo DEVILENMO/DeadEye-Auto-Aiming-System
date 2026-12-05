@@ -226,15 +226,21 @@ No system-level CUDA setup needed on Windows: `cuda_env.py` auto-registers CUDA 
 
 1. 执行 `main.py` 启动图形界面（Qt Widgets，深 / 浅 / 跟随系统主题，中英双语）：左栏是按数据流排序的五段流水线「输入 → 检测 → 追踪 → 执行 → 控制」，点某一段在右侧配置该段的模块与参数（模型路径、置信度 / IoU、推理设备、追踪参数、控制律参数等）；底部运行条显示状态与 FPS，并提供「辅助瞄准 / 自动扳机」开关（未运行时即启动初始值）与开始运行 / 暂停 / 继续。
 2. 默认快捷键：`P` 暂停/继续；`O` 退出；`鼠标左键` 按住开启自动瞄准。
-3. 执行段的「瞄准模式」下拉可在运行中切换：`死锁模式`（完整 PID 锁定）/ `辅助吸附`（牵引 + 粘滞，参数只有 4 项）。一次瞄准期间只跟一个目标，松开左键会清记忆、再按重新锁最近目标。
-4. 每一段都能选择是否显示在左栏：点段名右侧的眼睛按钮收进左栏，或用左栏「模块」菜单里的勾选随时调回来。隐藏**只影响界面**——流水线照常工作，被隐藏的段照样实例化、照样参与运行。
-5. 环境安装见 `requirements.txt`（宽松约束）或 `requirements-freeze.txt`（精确复现基准环境：Python 3.12 + torch 2.11 cu130 + TRT 11.4 + onnxruntime-gpu 1.31）。
+3. 瞄准开关 = 「运行条开关（常开）」**或**「按住鼠标左键」：在游戏里按住左键即开启瞄准，松开即关；手动打开运行条开关则一直开着，不会被游戏里的一次松手顶掉。判定「这次点击算不算点在我们界面上」按**实际叠放顺序**做（Win32 命中测试），不是按窗口的几何矩形——否则窗口压住屏幕中心时，玩家在屏幕中心开枪会被误判成点界面自己，瞄准永远打不开。
+4. 执行段的「瞄准模式」下拉可在运行中切换：`死锁模式`（完整 PID 锁定）/ `辅助吸附`（牵引 + 粘滞，参数只有 4 项）。一次瞄准期间只跟一个目标，松开左键会清记忆、再按重新锁最近目标。
+5. 每一段都能选择是否显示在左栏：点段名右侧的眼睛按钮收进左栏，或用左栏「模块」菜单里的勾选随时调回来。隐藏**只影响界面**——流水线照常工作，被隐藏的段照样实例化、照样参与运行。
+6. **抓取区固定在屏幕中心**（默认 320×320），检测器看到的是那一块屏幕上此刻显示的东西：游戏全屏在前才能看到目标；若控制台或本窗口压在上面，看到的就是控制台/界面（启动时会在控制台打印提示）。
+7. 退出时控制台会打印两行诊断：`瞄准开关: 左键按下 N 次 / 抬起 N 次 / 落在界面被拦 N 次 / 常开开关 开|关` 与 `瞄准统计: 收到 N 帧 / 瞄准开启 N 帧 / 无目标 N 帧 / 目标出圈 N 帧 / 实际位移 N 帧`——「没吸附」先看这两行就能定位是没开开关、没目标还是出圈。
+8. 环境安装见 `requirements.txt`（宽松约束）或 `requirements-freeze.txt`（精确复现基准环境：Python 3.12 + torch 2.11 cu130 + TRT 11.4 + onnxruntime-gpu 1.31）。
 
 1. Run `main.py` to open the UI (Qt Widgets, dark / light / follow-system theme, English & Chinese): the left rail lists the five pipeline stages in data-flow order (*Input → Detection → Tracking → Execution → Control*); selecting one shows its module picker and parameters (model path, conf/IoU, device, tracking and control-law settings) on the right. The run bar shows status and FPS, hosts the Auto aim / Auto shoot switches (startup defaults while idle) and Start / Pause / Continue.
 2. Default hotkeys: `P` pause/resume, `O` exit, hold left mouse button to enable auto-aim.
-3. The Execution stage has an *Aim mode* dropdown that switches live between `Lock mode` (full PID lock) and `Aim assist` (pull + stickiness, four parameters). One target per aim session — release the left mouse button to clear the target memory and press again to re-lock the nearest target.
-4. Every stage can be shown or hidden in the left rail: click the eye next to the stage name to tuck it away, or tick it back in the rail's *Modules* menu. Hiding **only affects the UI** — the pipeline keeps running, and a hidden stage is still instantiated and still part of the run.
-5. Install via `requirements.txt` (loose) or `requirements-freeze.txt` (exact reproduction of the benchmark environment).
+3. The aim is on when the run-bar switch is **on** *or* the **left mouse button is held** — holding LMB in the game enables it, releasing disables it, and an explicitly enabled switch stays on instead of being cancelled by an in-game click. "Is this click on our own UI?" is decided by the real stacking order (Win32 hit test), not by the window rectangle: with a rectangle test, a window covering the screen centre makes every gameplay shot look like a UI click and the aim can never be enabled.
+4. The Execution stage has an *Aim mode* dropdown that switches live between `Lock mode` (full PID lock) and `Aim assist` (pull + stickiness, four parameters). One target per aim session — release the left mouse button to clear the target memory and press again to re-lock the nearest target.
+5. Every stage can be shown or hidden in the left rail: click the eye next to the stage name to tuck it away, or tick it back in the rail's *Modules* menu. Hiding **only affects the UI** — the pipeline keeps running, and a hidden stage is still instantiated and still part of the run.
+6. The **capture region is fixed at the screen centre** (320×320 by default): the detector sees whatever is on screen there, so the game has to be in front. If the console or this window covers it, the detector sees the console/UI instead (a hint is printed at startup).
+7. Two diagnostic lines are printed on exit — `瞄准开关: …` and `瞄准统计: …` — which tell you whether the aim was never enabled, had no target, was out of range, or simply never moved.
+8. Install via `requirements.txt` (loose) or `requirements-freeze.txt` (exact reproduction of the benchmark environment).
 
 ### 效果演示 / Demonstration
 
