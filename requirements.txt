@@ -12,7 +12,7 @@ scipy>=1.13
 pillow>=10.0
 pyautogui>=0.9.54
 pynput>=1.7.6
-customtkinter>=5.2
+PySide6-Essentials>=6.5   # 图形界面（Qt Widgets）；6.5+ 才有系统配色方案检测
 pywin32>=306
 
 # ---- 高速截屏输入 ----

@@ -14,7 +14,8 @@ cuda-bindings==13.4.4
 cuda-core==1.2.2
 cuda-pathfinder==1.8.4
 cuda-python==13.4.4
-customtkinter==6.0.0
+PySide6-Essentials==6.12.1
+shiboken6==6.12.1
 cycler==0.12.1
 darkdetect==0.8.0
 dxcam==0.3.0
