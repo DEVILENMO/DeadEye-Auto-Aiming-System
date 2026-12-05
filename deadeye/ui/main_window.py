@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QMainWindow, QVBoxLayout, QWidget
 
 from deadeye import paths
 from deadeye.ui import i18n, settings as ui_settings
-from deadeye.ui.controller import Controller, build_module_maps, load_preferences
+from deadeye.ui.controller import Controller, build_module_maps, load_preferences, load_visibility
 from deadeye.ui.pipeline_panel import PipelinePanel
 from deadeye.ui.run_bar import RunBar
 
@@ -21,6 +21,7 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         data = ui_settings.load() if data is None else data
         lang, theme_mode, params = load_preferences(data)
+        visible = load_visibility(data)
         class_maps, selected = build_module_maps(data)
 
         self.setWindowTitle(i18n.t(lang, 'title'))
@@ -36,7 +37,8 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self.panel = PipelinePanel(lang, class_maps, selected, params, theme_mode, self)
+        self.panel = PipelinePanel(lang, class_maps, selected, params, theme_mode, self,
+                                   visible=visible)
         self.run_bar = RunBar(lang, self)
 
         run_holder = QWidget()

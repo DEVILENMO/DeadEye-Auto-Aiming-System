@@ -24,6 +24,10 @@ DEMO_PARAMS = {
     'SimpleScreenShotCamera': {'view_width': 640, 'view_height': 640},
 }
 
+# 本地私用的内核虚拟鼠标驱动：存在时给它预置一项非默认值，展示「已修改」标记
+DRIVER_PARAMS = {'DriverMouseController': {'fallback': 'sendinput'}}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='抓取 DeadEye 界面截图')
     parser.add_argument('--out', default='output/ui_shots', help='输出目录')
@@ -44,17 +48,24 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication
 
     from deadeye.ui import theme
+    from deadeye.ui.controller import build_module_maps
     from deadeye.ui.main_window import MainWindow
 
     os.makedirs(args.out, exist_ok=True)
     app = QApplication([])
+
+    class_maps, _selected = build_module_maps({})
+    demo_params = dict(DEMO_PARAMS)
+    for name, values in DRIVER_PARAMS.items():
+        if name in class_maps.get('control', {}):
+            demo_params[name] = values
 
     data = {
         'language': '简体中文' if args.lang == 'zh' else 'English',
         'input_module': 'SimpleScreenShotCamera',
         'detect_module': 'YoloDetector',
         'exec_module': 'DeadEyeAutoAimingModule',
-        'module_params': DEMO_PARAMS,
+        'module_params': demo_params,
     }
 
     for mode in [m.strip() for m in args.modes.split(',') if m.strip()]:
@@ -64,7 +75,7 @@ def main() -> int:
         window.show()
         app.processEvents()
 
-        for stage in ('input', 'detect', 'tracking', 'exec'):
+        for stage in ('input', 'detect', 'tracking', 'exec', 'control'):
             window.panel.set_stage(stage)
             app.processEvents()
             path = os.path.join(args.out, f'{mode}_{stage}.png')
@@ -83,6 +94,17 @@ def main() -> int:
             path = os.path.join(args.out, f'{mode}_exec_{aim_mode}.png')
             window.grab().save(path)
             print('saved', path)
+
+        # 隐藏若干模块后的左栏（隐藏只影响界面，流水线照常）
+        window.panel.set_stage('exec')
+        window.panel.set_stage_visible('detect', False)
+        window.panel.set_stage_visible('tracking', False)
+        app.processEvents()
+        path = os.path.join(args.out, f'{mode}_rail_hidden.png')
+        window.grab().save(path)
+        print('saved', path)
+        window.panel.set_stage_visible('detect', True)
+        window.panel.set_stage_visible('tracking', True)
 
         # 运行中状态：只改界面状态，不启动真实流水线
         window.panel.set_stage('exec')

@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import os
 import threading
 from typing import Any
@@ -21,7 +22,7 @@ from PySide6.QtCore import QObject, QPoint, QTimer, Signal
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QWidget
 
 from deadeye.base.configurable import ConfigurableMixin
-from deadeye.base.modules import BaseCamera, DetectModule, ExecutionModule
+from deadeye.base.modules import BaseCamera, DetectModule, ExecutionModule, MouseControlModule
 from deadeye.core import DeadEyeCore
 from deadeye.detection_module import YoloDetector
 from deadeye.execution_module import DeadEyeAutoAimingModule
@@ -36,6 +37,7 @@ DEFAULT_SELECTED = {
     'detect': 'YoloDetector',
     'tracking': 'DeadEyeCore',
     'exec': 'DeadEyeAutoAimingModule',
+    'control': 'SimpleMouseController',
 }
 
 
@@ -65,6 +67,9 @@ def build_module_maps(data: dict) -> tuple[dict[str, dict[str, type]], dict[str,
         'detect': discover_subclasses('deadeye.detection_module', DetectModule),
         'exec': discover_subclasses('deadeye.execution_module', ExecutionModule),
         'tracking': {'DeadEyeCore': DeadEyeCore},
+        # 「控制」段必须在 exec 之后扫描：本地驱动接入点（mouse_control_wiring）
+        # 是靠 exec 段的模块扫描被导入并完成替换的。
+        'control': discover_subclasses('deadeye.execution_module', MouseControlModule),
     }
     if not class_maps['input']:
         class_maps['input'] = {'SimpleScreenShotCamera': SimpleScreenShotCamera}
@@ -72,11 +77,16 @@ def build_module_maps(data: dict) -> tuple[dict[str, dict[str, type]], dict[str,
         class_maps['detect'] = {'YoloDetector': YoloDetector}
     if not class_maps['exec']:
         class_maps['exec'] = {'DeadEyeAutoAimingModule': DeadEyeAutoAimingModule}
+    if not class_maps['control']:
+        from deadeye.execution_module import auto_aim as _auto_aim
+        fallback_cls = _auto_aim.SimpleMouseController
+        class_maps['control'] = {fallback_cls.__name__: fallback_cls}
 
     saved = {
         'input': data.get('input_module'),
         'detect': data.get('detect_module'),
         'exec': data.get('exec_module'),
+        'control': data.get('control_module'),
     }
     selected: dict[str, str] = {}
     for stage_id, class_map in class_maps.items():
@@ -100,6 +110,15 @@ def load_preferences(data: dict) -> tuple[str, str, dict[str, dict[str, Any]]]:
     return lang, theme_mode, params
 
 
+def load_visibility(data: dict) -> dict[str, bool]:
+    """从设置里取左栏可见性；未记录的段默认显示。"""
+    hidden = data.get('hidden_stages')
+    if not isinstance(hidden, (list, tuple)):
+        hidden = []
+    hidden_set = {str(sid) for sid in hidden}
+    return {sid: sid not in hidden_set for sid, *_ in i18n.STAGES}
+
+
 class Controller(QObject):
     def __init__(self, panel: PipelinePanel, run_bar: RunBar, lang: str,
                  theme_mode: str, parent: QObject | None = None, start_listeners: bool = True):
@@ -112,6 +131,7 @@ class Controller(QObject):
         self.core: DeadEyeCore | None = None
         self.detect_module = None
         self.camera_module = None
+        self.control_module = None
         self.fps_sink = FpsSink()
         self.bridge = Bridge()
 
@@ -140,6 +160,7 @@ class Controller(QObject):
     def _connect(self) -> None:
         self.panel.moduleChanged.connect(lambda *_args: self._schedule_save())
         self.panel.paramChanged.connect(self._on_param_changed)
+        self.panel.moduleVisibilityChanged.connect(lambda *_args: self._schedule_save())
         self.panel.themeChanged.connect(self.set_theme)
         self.panel.languageChanged.connect(self.set_language)
 
@@ -186,6 +207,9 @@ class Controller(QObject):
             'input_module': self.panel.selected_module('input'),
             'detect_module': self.panel.selected_module('detect'),
             'exec_module': self.panel.selected_module('exec'),
+            'control_module': self.panel.selected_module('control'),
+            # 只影响左栏显示，流水线照常工作
+            'hidden_stages': self.panel.hidden_stages(),
             'module_params': self.panel.params,
         }
 
@@ -313,9 +337,18 @@ class Controller(QObject):
             except TypeError:
                 camera_module = camera_cls(view_range=view_range, **input_config)
 
+            stage = 'control'
+            control_module = self._build_control_module()
+            if control_module is not None:
+                self.bridge.progress.emit(
+                    stage, i18n.t(self.lang, 'progress_control', name=type(control_module).__name__)
+                )
+
             stage = 'exec'
             self.bridge.progress.emit(stage, i18n.t(self.lang, 'progress_exec', name=exec_cls.__name__))
-            exec_module = self._instantiate_execution_module(exec_cls, view_range, self._raw_config(exec_cls))
+            exec_module = self._instantiate_execution_module(
+                exec_cls, view_range, self._raw_config(exec_cls), control_module
+            )
 
             stage = 'tracking'
             self.bridge.progress.emit(stage, i18n.t(self.lang, 'progress_core'))
@@ -328,13 +361,48 @@ class Controller(QObject):
 
             self.detect_module = detect_module
             self.camera_module = camera_module
+            self.control_module = control_module
             self.bridge.started.emit(core)
         except Exception as e:
             self.bridge.failed.emit(stage, f'{type(e).__name__}: {e}')
 
+    def _build_control_module(self) -> Any | None:
+        """按「控制」段的选择实例化鼠标控制模块（隐藏与否不影响流水线）。"""
+        cls = self.panel.class_maps.get('control', {}).get(self.panel.selected_module('control'))
+        if cls is None:
+            return None
+        config = cls.parse_config(self._raw_config(cls)) if issubclass(cls, ConfigurableMixin) else {}
+        if config and not self._accepts_kwargs(cls, config):
+            return cls()
+        return cls(**config)
+
     @staticmethod
-    def _instantiate_execution_module(exec_cls: type, view_range, raw_config: dict) -> Any:
+    def _accepts_kwargs(cls: type, config: dict) -> bool:
+        """构造器是否吃得下这些配置项（不靠 try/except 试探，避免吞掉真实异常）。"""
+        try:
+            params = inspect.signature(cls.__init__).parameters
+        except (TypeError, ValueError):
+            return False
+        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return True
+        return all(key in params for key in config)
+
+    @staticmethod
+    def _accepts_mouse_controller(exec_cls: type) -> bool:
+        """执行模块是否显式接受 mouse_controller（不用 **kwargs 兜底判断）。"""
+        try:
+            params = inspect.signature(exec_cls.__init__).parameters
+        except (TypeError, ValueError):
+            return False
+        return 'mouse_controller' in params
+
+    @staticmethod
+    def _instantiate_execution_module(exec_cls: type, view_range, raw_config: dict,
+                                      mouse_controller: Any | None = None) -> Any:
         config = exec_cls.parse_config(raw_config) if issubclass(exec_cls, ConfigurableMixin) else {}
+        if mouse_controller is not None and 'mouse_controller' not in config:
+            if Controller._accepts_mouse_controller(exec_cls):
+                config['mouse_controller'] = mouse_controller
         try:
             return exec_cls(view_range, **config)
         except TypeError:
@@ -458,6 +526,13 @@ class Controller(QObject):
         try:
             if self.detect_module is not None:
                 self.detect_module.on_exit()
+        except Exception:
+            pass
+        try:
+            if self.control_module is not None:
+                release = getattr(self.control_module, 'on_exit', None)
+                if release is not None:
+                    release()
         except Exception:
             pass
         self.bridge.stopped.emit()

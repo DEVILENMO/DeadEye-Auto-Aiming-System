@@ -63,6 +63,7 @@ UI_TEXT: dict[str, dict[str, str]] = {
         'progress_detect': 'Initializing detector: {name}…',
         'progress_input': 'Initializing input: {name}…',
         'progress_exec': 'Initializing execution: {name}…',
+        'progress_control': 'Initializing mouse control: {name}…',
         'progress_core': 'Starting pipeline threads…',
         'err_model_invalid': 'Invalid model path — pick a model file in Detection',
         'err_start_failed': 'Startup failed: {error}',
@@ -71,6 +72,11 @@ UI_TEXT: dict[str, dict[str, str]] = {
         'dot_running': 'Running',
         'dot_error': 'Error',
         'dot_unset': 'Not configured',
+        'rail_modules': 'Modules',
+        'rail_show_module': 'Show in the left rail',
+        'rail_hide_module': 'Hide from the left rail',
+        'rail_show_in_left': 'Shown in the left rail',
+        'rail_visibility_tip': 'Only affects the left rail — the module keeps working in the pipeline',
     },
     'zh': {
         'title': 'DeadEye 辅助瞄准系统',
@@ -123,6 +129,7 @@ UI_TEXT: dict[str, dict[str, str]] = {
         'progress_detect': '初始化检测模块：{name}…',
         'progress_input': '初始化输入模块：{name}…',
         'progress_exec': '初始化执行模块：{name}…',
+        'progress_control': '初始化鼠标控制模块：{name}…',
         'progress_core': '启动核心线程…',
         'err_model_invalid': '模型路径无效：请在「检测」段选择模型文件',
         'err_start_failed': '启动失败：{error}',
@@ -131,6 +138,11 @@ UI_TEXT: dict[str, dict[str, str]] = {
         'dot_running': '运行中',
         'dot_error': '出错',
         'dot_unset': '未配置',
+        'rail_modules': '模块',
+        'rail_show_module': '在左栏显示',
+        'rail_hide_module': '从左栏隐藏',
+        'rail_show_in_left': '在左栏显示的模块',
+        'rail_visibility_tip': '只影响左栏显示，模块在流水线里照常工作',
     },
 }
 
@@ -144,6 +156,7 @@ STAGES: list[tuple[str, str, str, str, str]] = [
     ('detect', '检测', 'Detection', '在每一帧里找出目标', 'Find targets in every frame'),
     ('tracking', '追踪', 'Tracking', '跨帧关联目标并平滑位置', 'Associate and smooth targets across frames'),
     ('exec', '执行', 'Execution', '把追踪结果对接到下游动作', 'Drive downstream actions from tracks'),
+    ('control', '控制', 'Control', '把动作送进系统输入栈', 'Send actions to the system input stack'),
 ]
 
 # ---------------------------------------------------------------- 模块显示名
@@ -156,6 +169,8 @@ MODULE_NAMES: dict[str, dict[str, str]] = {
     'DeadEyeAutoAimingModule': {'zh': '辅助瞄准', 'en': 'Aim assist'},
     'VideoWriterOutput': {'zh': '标注视频写出', 'en': 'Annotated video writer'},
     'DeadEyeCore': {'zh': '目标追踪', 'en': 'Target tracking'},
+    'SimpleMouseController': {'zh': '占位鼠标控制', 'en': 'Placeholder mouse control'},
+    'DriverMouseController': {'zh': '内核虚拟鼠标驱动', 'en': 'Kernel virtual mouse driver'},
 }
 
 # ---------------------------------------------------------------- 参数分组
@@ -176,6 +191,7 @@ GROUPS: dict[str, dict[str, str]] = {
     'feedforward': {'zh': '前馈与调度', 'en': 'Feed-forward & scheduling'},
     'output': {'zh': '输出', 'en': 'Output'},
     'debug': {'zh': '调试', 'en': 'Debug'},
+    'device': {'zh': '设备', 'en': 'Device'},
 }
 
 
@@ -261,6 +277,12 @@ FIELD_META: dict[str, dict[str, dict[str, str]]] = {
         'output_path': _f('输出视频路径', 'Output video path', 'output'),
         'fourcc': _f('编码器', 'Codec', 'output'),
     },
+    # 本地私用鼠标控制模块（内核虚拟鼠标驱动，不随仓库分发；缺失时这段元数据闲置）
+    'DriverMouseController': {
+        'device_path': _f('设备路径', 'Device path', 'device'),
+        'strict': _f('设备不可用时直接报错', 'Fail fast when the device is unavailable', 'device'),
+        'fallback': _f('设备不可用时的兜底', 'Fallback when the device is unavailable', 'device'),
+    },
 }
 
 # 由底部运行条接管的字段：不在参数表里重复出现
@@ -274,6 +296,10 @@ CHOICE_LABELS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
     ('DeadEyeAutoAimingModule', 'aim_mode'): {
         'lock': {'zh': '死锁模式', 'en': 'Lock mode'},
         'assist': {'zh': '辅助吸附', 'en': 'Aim assist'},
+    },
+    ('DriverMouseController', 'fallback'): {
+        'none': {'zh': '不兜底（只告警）', 'en': 'None (warn only)'},
+        'sendinput': {'zh': '退回 SendInput 注入', 'en': 'Fall back to SendInput'},
     },
 }
 

@@ -23,18 +23,18 @@ def window(app):
     win.deleteLater()
 
 
-def test_window_builds_four_stages(window):
+def test_window_builds_five_stages(window):
     panel = window.panel
-    assert [panel._nav_items[s].stage_id() for s in ('input', 'detect', 'tracking', 'exec')] == \
-        ['input', 'detect', 'tracking', 'exec']
+    assert [panel._nav_items[s].stage_id() for s in ('input', 'detect', 'tracking', 'exec', 'control')] == \
+        ['input', 'detect', 'tracking', 'exec', 'control']
     assert panel.current_stage() == 'input'
     # 流水线顺序 = 数据流顺序
-    assert [sid for sid, *_ in i18n.STAGES] == ['input', 'detect', 'tracking', 'exec']
+    assert [sid for sid, *_ in i18n.STAGES] == ['input', 'detect', 'tracking', 'exec', 'control']
 
 
 def test_stage_switch_shows_only_that_form(window):
     panel = window.panel
-    for stage in ('detect', 'tracking', 'exec', 'input'):
+    for stage in ('detect', 'tracking', 'exec', 'control', 'input'):
         panel.set_stage(stage)
         shown = [s for s, form in panel._forms.items() if not form.isHidden()]
         assert shown == [stage]

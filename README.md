@@ -2,7 +2,7 @@
 
 <img src="res/DeadEye.png" alt="DeadEye" style="width: 100%; height: auto;"/>
 
-DeadEye 是一个**通用的视觉目标定位与追踪系统框架**：模块化流水线「输入 → 检测 → 追踪 → 执行」，检测层以可插拔后端覆盖 YOLOv5/v7/v8/v11/v12/26 的完整 CUDA 部署链（ONNX Runtime CUDA EP / TensorRT + CUDA Graph，RTX 5090 实测端到端 789–1200 FPS），追踪层提供 IoU 匈牙利匹配、卡尔曼滤波与可配置的目标生命周期，执行层把定位结果对接到任意下游动作。
+DeadEye 是一个**通用的视觉目标定位与追踪系统框架**：模块化流水线「输入 → 检测 → 追踪 → 执行 → 控制」，检测层以可插拔后端覆盖 YOLOv5/v7/v8/v11/v12/26 的完整 CUDA 部署链（ONNX Runtime CUDA EP / TensorRT + CUDA Graph，RTX 5090 实测端到端 789–1200 FPS），追踪层提供 IoU 匈牙利匹配、卡尔曼滤波与可配置的目标生命周期，执行层把定位结果对接到任意下游动作，控制层负责把动作送进系统输入栈。
 
 作为示例，仓库提供了 FPS 游戏屏幕目标追踪与辅助瞄准的效果演示（通过分析屏幕截图检测并追踪目标，再由模拟操作实现辅助瞄准与自动扳机）。同样的框架我已应用在光学激光控制和监控探头追踪上。这两个领域的示例程序未随仓库提供，替换或扩展对应模块之后，DeadEye 可以承担任何需要看住目标、持续跟随的任务。
 
@@ -13,20 +13,22 @@ As a showcase, the repository includes an FPS screen-tracking & aim-assist demo 
 ## 整体架构 / Architecture
 
 ```
-┌──────────────────────┐   ┌──────────────────────┐   ┌──────────────────────┐   ┌──────────────────────┐
-│ 输入模块             │   │ 检测模块             │   │ 目标追踪             │   │ 执行模块             │
-│ BaseCamera           │ → │ YoloDetector         │ → │ TargetTracker        │ → │ ExecutionModule      │
-│ 截屏 / 视频          │   │ 多后端推理           │   │ 匹配 + KF + 生命周期 │   │ 瞄准 PID / 写视频    │
-└──────────────────────┘   └──────────────────────┘   └──────────────────────┘   └──────────────────────┘
+┌──────────────────────┐   ┌──────────────────────┐   ┌──────────────────────┐   ┌──────────────────────┐   ┌──────────────────────┐
+│ 输入模块             │   │ 检测模块             │   │ 目标追踪             │   │ 执行模块             │   │ 控制模块             │
+│ BaseCamera           │ → │ YoloDetector         │ → │ TargetTracker        │ → │ ExecutionModule      │ → │ MouseControlModule   │
+│ 截屏 / 视频          │   │ 多后端推理           │   │ 匹配 + KF + 生命周期 │   │ 瞄准 PID / 写视频    │   │ 动作送进输入栈       │
+└──────────────────────┘   └──────────────────────┘   └──────────────────────┘   └──────────────────────┘   └──────────────────────┘
 ```
 
 - **线程模型**（`deadeye/core/dead_eye_core.py`）：相机、检测、追踪/执行三条线程以信号量逐帧交接，检测慢于输入时自动丢帧保最新。
 - **数据契约**：检测输出 `[class_name, (x1, y1), (x2, y2)]`（原图坐标）；追踪输出 `Target`（KF 平滑框 + 稳定 ID + 速度）；执行模块拿到「当前帧 + Target 列表」做任意下游动作。
 - **实测端到端**（TRT 引擎检测 + 追踪 + 执行层消费目标坐标，无磁盘 I/O）：**约 730 FPS**；执行层换为标注视频写出（mp4v 编码落盘）后降至约 635 FPS，编码与磁盘写入的开销约占 15%。纯检测线程 789–1200 FPS（见检测模块）。
+- **左栏可见性**：五段里任意一段都可以选择是否显示在左栏（段名右侧的眼睛按钮，或左栏「模块」菜单里的勾选）。**隐藏只影响界面**：该段依旧实例化、依旧参与流水线，只是左栏里少一行。
 
 - **Thread model** (`deadeye/core/dead_eye_core.py`): camera, detection and tracking/execution threads hand off frames via semaphores; when detection is slower than input, older frames are dropped in favor of the newest.
 - **Data contract**: detections are `[class_name, (x1, y1), (x2, y2)]` in original-image coordinates; tracking yields `Target` objects (KF-smoothed box + stable ID + velocity); execution modules receive (frame, target list).
 - **Measured end-to-end** (TRT detection + tracking + coordinate-consuming execution, no disk I/O): **≈730 FPS**; swapping the execution stage for annotated video writing (mp4v encode to disk) drops it to ≈635 FPS, a ~15% cost from encoding and disk writes. Detection thread alone: 789–1200 FPS (see the detection module).
+- **Left-rail visibility**: any of the five stages can be shown or hidden in the left rail (the eye button next to the stage name, or the checkboxes in the rail's *Modules* menu). **Hiding only affects the UI**: the stage is still instantiated and still part of the pipeline — one row fewer in the rail.
 
 ## 输入模块（BaseCamera）· `deadeye/input_module` / Input Module
 
@@ -102,6 +104,14 @@ A dedicated detector for AimLab target balls, listed alongside YoloDetector in t
 ## 执行模块（ExecutionModule）· `deadeye/execution_module` / Execution Module
 
 统一接口 `update_targets(frame, target_list)`；内置辅助瞄准（`DeadEyeAutoAimingModule`）与标注视频写出（`VideoWriterOutput`：画框 + ID，默认输出 `output/annotated.mp4`）。
+
+## 控制模块（MouseControlModule）· `deadeye/execution_module` / Mouse Control Module
+
+统一接口 `move_mouse(dx, dy)`（**相对**位移，与控制律输出一致）与 `click_left_button()`；框架自带占位实现 `SimpleMouseController`（只打印提示、不真的动鼠标）。
+
+在界面里它是「执行」之后的第 5 段「控制」，与其它段一样可选模块、可配参数、可选择是否显示在左栏。启动流水线时，界面按该段的选择实例化鼠标控制模块，并注入给执行模块（`DeadEyeAutoAimingModule(mouse_controller=…)`）——执行模块显式声明了这个参数才会收到注入，其余执行模块不受影响。
+
+框架本身只附带占位实现 `SimpleMouseController`（不会真的动鼠标）。把任意 `MouseControlModule` 子类放进 `deadeye/execution_module/`（或作为其子包）即可在「控制」段选到它：界面按包扫描自动发现这些类，并按 `ConfigurableMixin` 的声明渲染其参数。
 
 ### 辅助瞄准控制律 / Aim control law
 
@@ -214,15 +224,17 @@ No system-level CUDA setup needed on Windows: `cuda_env.py` auto-registers CUDA 
 
 ## 使用指南 / Usage Guide
 
-1. 执行 `main.py` 启动图形界面（Qt Widgets，深 / 浅 / 跟随系统主题，中英双语）：左栏是按数据流排序的四段流水线「输入 → 检测 → 追踪 → 执行」，点某一段在右侧配置该段的模块与参数（模型路径、置信度 / IoU、推理设备、追踪参数、控制律参数等）；底部运行条显示状态与 FPS，并提供「辅助瞄准 / 自动扳机」开关（未运行时即启动初始值）与开始运行 / 暂停 / 继续。
+1. 执行 `main.py` 启动图形界面（Qt Widgets，深 / 浅 / 跟随系统主题，中英双语）：左栏是按数据流排序的五段流水线「输入 → 检测 → 追踪 → 执行 → 控制」，点某一段在右侧配置该段的模块与参数（模型路径、置信度 / IoU、推理设备、追踪参数、控制律参数等）；底部运行条显示状态与 FPS，并提供「辅助瞄准 / 自动扳机」开关（未运行时即启动初始值）与开始运行 / 暂停 / 继续。
 2. 默认快捷键：`P` 暂停/继续；`O` 退出；`鼠标左键` 按住开启自动瞄准。
 3. 执行段的「瞄准模式」下拉可在运行中切换：`死锁模式`（完整 PID 锁定）/ `辅助吸附`（牵引 + 粘滞，参数只有 4 项）。一次瞄准期间只跟一个目标，松开左键会清记忆、再按重新锁最近目标。
-4. 环境安装见 `requirements.txt`（宽松约束）或 `requirements-freeze.txt`（精确复现基准环境：Python 3.12 + torch 2.11 cu130 + TRT 11.4 + onnxruntime-gpu 1.31）。
+4. 每一段都能选择是否显示在左栏：点段名右侧的眼睛按钮收进左栏，或用左栏「模块」菜单里的勾选随时调回来。隐藏**只影响界面**——流水线照常工作，被隐藏的段照样实例化、照样参与运行。
+5. 环境安装见 `requirements.txt`（宽松约束）或 `requirements-freeze.txt`（精确复现基准环境：Python 3.12 + torch 2.11 cu130 + TRT 11.4 + onnxruntime-gpu 1.31）。
 
-1. Run `main.py` to open the UI (Qt Widgets, dark / light / follow-system theme, English & Chinese): the left rail lists the four pipeline stages in data-flow order (*Input → Detection → Tracking → Execution*); selecting one shows its module picker and parameters (model path, conf/IoU, device, tracking and control-law settings) on the right. The run bar shows status and FPS, hosts the Auto aim / Auto shoot switches (startup defaults while idle) and Start / Pause / Continue.
+1. Run `main.py` to open the UI (Qt Widgets, dark / light / follow-system theme, English & Chinese): the left rail lists the five pipeline stages in data-flow order (*Input → Detection → Tracking → Execution → Control*); selecting one shows its module picker and parameters (model path, conf/IoU, device, tracking and control-law settings) on the right. The run bar shows status and FPS, hosts the Auto aim / Auto shoot switches (startup defaults while idle) and Start / Pause / Continue.
 2. Default hotkeys: `P` pause/resume, `O` exit, hold left mouse button to enable auto-aim.
 3. The Execution stage has an *Aim mode* dropdown that switches live between `Lock mode` (full PID lock) and `Aim assist` (pull + stickiness, four parameters). One target per aim session — release the left mouse button to clear the target memory and press again to re-lock the nearest target.
-4. Install via `requirements.txt` (loose) or `requirements-freeze.txt` (exact reproduction of the benchmark environment).
+4. Every stage can be shown or hidden in the left rail: click the eye next to the stage name to tuck it away, or tick it back in the rail's *Modules* menu. Hiding **only affects the UI** — the pipeline keeps running, and a hidden stage is still instantiated and still part of the run.
+5. Install via `requirements.txt` (loose) or `requirements-freeze.txt` (exact reproduction of the benchmark environment).
 
 ### 效果演示 / Demonstration
 

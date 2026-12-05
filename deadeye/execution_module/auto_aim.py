@@ -130,13 +130,16 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         assist_stick: float = 0.0,
         assist_yield: float = 0.2,
         assist_ramp: float = 0.15,
+        mouse_controller=None,
     ):
         super().__init__()
         self.view_range_start = self.calculate_view_range_start_pos(view_range)
 
         self.tracking_target_id = None
 
-        self.mouse_controller = SimpleMouseController()
+        # 鼠标控制模块：优先用界面注入的（用户在「控制」段选的那个），
+        # 没注入时用框架自带的槽位（本地驱动会把它猴补丁成内核虚拟鼠标驱动）
+        self.mouse_controller = mouse_controller if mouse_controller is not None else SimpleMouseController()
 
         self.auto_aim_range_x = float(auto_aim_range_x)
         self.auto_aim_range_y = float(auto_aim_range_y)

@@ -99,6 +99,11 @@ QPushButton#Danger:hover { background: $err_bg; }
 QPushButton#Danger:disabled { color: $text_muted; border-color: $border; }
 QPushButton#ResetBtn { background: transparent; border: none; color: $text_muted; padding: 2px 6px; font-size: 12px; }
 QPushButton#ResetBtn:hover { color: $accent; }
+QPushButton#RailMenu {
+    background: $panel_alt; border: 1px solid $border; border-radius: 6px;
+    padding: 4px 8px; min-height: 22px; text-align: left;
+}
+QPushButton#RailMenu:hover { background: $hover; border-color: $border_strong; }
 
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
     background: $panel_alt; border: 1px solid $border; border-radius: 6px; padding: 4px 8px; min-height: 22px;
@@ -138,6 +143,14 @@ QScrollBar::handle:vertical { background: $border_strong; border-radius: 5px; mi
 QScrollBar::handle:vertical:hover { background: $text_muted; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+QMenu {
+    background: $panel; border: 1px solid $border_strong; border-radius: 8px; padding: 4px;
+}
+QMenu::item { padding: 5px 26px 5px 10px; border-radius: 5px; }
+QMenu::item:selected { background: $selection; color: $text; }
+QMenu::item:disabled { color: $text_muted; }
+QMenu::separator { height: 1px; background: $border; margin: 4px 8px; }
 
 QToolTip { background: $panel; color: $text; border: 1px solid $border_strong; padding: 4px 6px; }
 QCheckBox { spacing: 8px; }

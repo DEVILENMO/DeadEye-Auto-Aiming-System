@@ -24,6 +24,10 @@ def discover_subclasses(package_name: str, base_class: type) -> dict[str, type]:
             try:
                 if obj is base_class:
                     continue
+                # 下划线开头的是模块内部的私有实现（如本地驱动的兜底子类），
+                # 不该作为可选项出现在界面上
+                if obj.__name__.startswith('_'):
+                    continue
                 if issubclass(obj, base_class):
                     result[obj.__name__] = obj
             except Exception:
