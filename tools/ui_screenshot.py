@@ -19,10 +19,13 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 DEMO_PARAMS = {
-    'DeadEyeAutoAimingModule': {'k_p': 0.45, 'deadzone_x': 2.0, 'shaping': 'atan'},
+    'SimplePidAimModule': {'k_p': 0.45, 'deadzone': 2.0},
     'YoloDetector': {'conf_threshold': 0.6, 'model_path': 'weights/apex_v11s_256.onnx'},
     'SimpleScreenShotCamera': {'view_width': 640, 'view_height': 640},
 }
+
+# 本机的高级自动瞄准模块存在时，额外演示它的那一套参数
+ADVANCED_PARAMS = {'AdvancedAutoAimingModule': {'k_p': 0.45}}
 
 # 本地私用的内核虚拟鼠标驱动：存在时给它预置一项非默认值，展示「已修改」标记
 DRIVER_PARAMS = {'DriverMouseController': {'fallback': 'sendinput'}}
@@ -54,8 +57,10 @@ def main() -> int:
     os.makedirs(args.out, exist_ok=True)
     app = QApplication([])
 
-    class_maps, _selected = build_module_maps({})
+    class_maps, selected = build_module_maps({})
     demo_params = dict(DEMO_PARAMS)
+    if 'AdvancedAutoAimingModule' in class_maps.get('exec', {}):
+        demo_params.update(ADVANCED_PARAMS)
     for name, values in DRIVER_PARAMS.items():
         if name in class_maps.get('control', {}):
             demo_params[name] = values
@@ -64,7 +69,7 @@ def main() -> int:
         'language': '简体中文' if args.lang == 'zh' else 'English',
         'input_module': 'SimpleScreenShotCamera',
         'detect_module': 'YoloDetector',
-        'exec_module': 'DeadEyeAutoAimingModule',
+        'exec_module': selected['exec'],
         'module_params': demo_params,
     }
 
@@ -82,18 +87,20 @@ def main() -> int:
             window.grab().save(path)
             print('saved', path)
 
-        # 执行段的两种瞄准模式（模式切换会收起无关参数）
-        for aim_mode in [m.strip() for m in args.aim_modes.split(',') if m.strip()]:
-            window.panel.set_stage('exec')
-            form = window.panel._forms['exec']
-            form.set_value('aim_mode', aim_mode, emit=True)
-            if aim_mode == 'assist':
-                form.set_value('assist_pull', 8.0, emit=True)
-                form.set_value('assist_stick', 0.3, emit=True)
-            app.processEvents()
-            path = os.path.join(args.out, f'{mode}_exec_{aim_mode}.png')
-            window.grab().save(path)
-            print('saved', path)
+        # 执行段的两种瞄准模式（模式切换会收起无关参数；只有带模式切换的模块才有）
+        exec_form = window.panel._forms['exec']
+        if 'aim_mode' in exec_form._rows:
+            for aim_mode in [m.strip() for m in args.aim_modes.split(',') if m.strip()]:
+                window.panel.set_stage('exec')
+                form = window.panel._forms['exec']
+                form.set_value('aim_mode', aim_mode, emit=True)
+                if aim_mode == 'assist':
+                    form.set_value('assist_pull', 8.0, emit=True)
+                    form.set_value('assist_stick', 0.3, emit=True)
+                app.processEvents()
+                path = os.path.join(args.out, f'{mode}_exec_{aim_mode}.png')
+                window.grab().save(path)
+                print('saved', path)
 
         # 隐藏若干模块后的左栏（隐藏只影响界面，流水线照常）
         window.panel.set_stage('exec')

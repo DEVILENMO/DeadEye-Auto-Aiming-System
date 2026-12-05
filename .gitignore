@@ -6,6 +6,10 @@ __pycache__/
 *.pyd
 .pytest_cache/
 
+# 运行生成物（标注视频、调试录像/日志），不入库；仓库只保留一份示例 output/annotated.mp4
+output/*
+!output/annotated.mp4
+
 # TensorRT 引擎为本机构建产物（硬件/TRT 版本相关），用 tools/build_engines.py 重建
 *.engine
 *.plan
@@ -13,8 +17,8 @@ __pycache__/
 *.engine.json
 *.timecache
 
-# apex 系列检测模型不公开（本地保留，不入库）
-weights/apex*
+# 检测模型权重一律不公开（本地保留，不入库）；仓库自带的是通用框架，不附带任何模型
+weights/
 
 # 鼠标控制模块（内核虚拟鼠标驱动，本地私用，不入库）
 #   deadeye/execution_module/mouse_control/         鼠标控制模块本体 + 驱动安装包（.sys/.inf/.cat）
@@ -22,5 +26,28 @@ weights/apex*
 deadeye/execution_module/mouse_control/
 deadeye/execution_module/mouse_control_wiring.py
 
+# 高级自动瞄准模块（本地私用，不随仓库分发）
+#   deadeye/execution_module/advanced_auto_aim.py 本机那套更完整的自动瞄准控制律
+#   deadeye/execution_module/aim_debug_video.py   它的逐帧调试录像写出
+#   deadeye/ui/i18n_local.py                       它在界面上的显示名与字段元数据
+#   tests/test_aim_*.py                            它的测试
+#   docs/superpowers/**/2026-12-04-aim-assist-*    它的设计文档
+# 公开仓库里对应的是 deadeye/execution_module/simple_pid_aim.py（最基础的 PID 示例）
+deadeye/execution_module/advanced_auto_aim.py
+deadeye/execution_module/aim_debug_video.py
+deadeye/ui/i18n_local.py
+tests/test_aim_assist.py
+tests/test_aim_debug_video.py
+tests/test_aim_pid.py
+docs/superpowers/specs/2026-12-04-aim-assist-mode-design.md
+docs/superpowers/plans/2026-12-04-aim-assist-mode.md
+
 # UI 设置持久化（用户本机）
 config/
+
+# 本机大体积素材（超过 GitHub 单文件 100MB 上限），不入库
+res/videos/aimlab_test_2.mp4
+
+# 私有线同步脚本与说明（只属于私有仓库，公开线不跟踪）
+tools/sync_private.py
+PRIVATE.md

@@ -12,7 +12,7 @@ import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from deadeye.base.modules import ExecutionModule, MouseControlModule  # noqa: E402
-from deadeye.execution_module.auto_aim import DeadEyeAutoAimingModule  # noqa: E402
+from deadeye.execution_module.simple_pid_aim import SimplePidAimModule  # noqa: E402
 from deadeye.ui import i18n  # noqa: E402
 from deadeye.ui.controller import build_module_maps, load_visibility  # noqa: E402
 from deadeye.ui.main_window import MainWindow  # noqa: E402
@@ -150,19 +150,21 @@ def test_control_stage_is_discovered():
 
 
 def test_control_module_is_configurable():
+    """控制段至少要有占位模块；本机装了驱动模块时它必须带可配置项。"""
     class_maps, _ = build_module_maps({})
-    configurable = [
-        cls for cls in class_maps['control'].values()
-        if hasattr(cls, 'get_config_spec') and cls.get_config_spec()
-    ]
-    assert configurable, '控制段的模块没有可配置项'
+    assert class_maps['control'], '控制段没有任何模块'
+    for name, cls in class_maps['control'].items():
+        if name == 'SimpleMouseController':
+            continue          # 占位实现本来就没有参数
+        assert hasattr(cls, 'get_config_spec') and cls.get_config_spec(), \
+            f'{name} 没有可配置项'
 
 
 def test_exec_module_receives_injected_mouse_controller(window):
     controller = window.controller
     marker = object()
     module = controller._instantiate_execution_module(
-        DeadEyeAutoAimingModule, (640, 640), {}, marker
+        SimplePidAimModule, (640, 640), {}, marker
     )
     try:
         assert module.mouse_controller is marker
@@ -296,9 +298,9 @@ def test_game_click_reaches_the_running_execution_module(window, monkeypatch):
     from pynput import mouse as pyn_mouse
 
     import deadeye.ui.controller as ctrl
-    from deadeye.execution_module.auto_aim import DeadEyeAutoAimingModule
+    from deadeye.execution_module.simple_pid_aim import SimplePidAimModule
 
-    module = DeadEyeAutoAimingModule((640, 640))
+    module = SimplePidAimModule((640, 640))
     controller = window.controller
     controller.core = _FakeCore()
     controller.core.execution_modules = [module]

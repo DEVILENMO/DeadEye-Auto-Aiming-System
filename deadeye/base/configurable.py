@@ -1,6 +1,7 @@
 # coding: utf-8
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -132,6 +133,11 @@ class ConfigurableMixin:
         cls.register_field(key, str(default), label=label, field_type="path", path_filetypes=filetypes)
 
     @classmethod
+    def register_json(cls, key: str, default: Any, *, label: str | None = None) -> None:
+        """结构化字段（dict/list）：原样保存在配置里，界面不直接编辑。"""
+        cls.register_field(key, default, label=label, field_type="json")
+
+    @classmethod
     def register_choice(
         cls,
         key: str,
@@ -170,5 +176,14 @@ def _coerce_value(field: ConfigField, raw_value: Any) -> Any:
         if field.choices and value not in field.choices:
             return field.default
         return value
+    if field.field_type == "json":
+        if isinstance(raw_value, (dict, list)):
+            return raw_value
+        if isinstance(raw_value, str):
+            try:
+                return json.loads(raw_value)
+            except (ValueError, TypeError):
+                return field.default
+        return field.default
     return raw_value
 

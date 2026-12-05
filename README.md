@@ -70,6 +70,26 @@ Unified interface: subclass `BaseCamera` and implement `get_image()` returning *
 
 Ultralytics export metadata (names/imgsz/end2end) disambiguates first; without metadata, a larger-dimension-is-anchors heuristic applies. Measured post-processing: 0.08–0.16 ms for v8/v11 heads (with NMS), 0.01–0.02 ms for the v26 end-to-end head (NMS-free).
 
+### 按模型设置标签与追踪 / Per-model label profiles & per-label tracking
+
+检测段为**每个 YOLO 模型**单独保存一套「标签档案」：该模型每个类别的名字，以及**哪些类别参与追踪**。
+
+- **本模型标签名**：逗号分隔，按类别下标顺序对应（`敌人,队友,倒地,负标签` → `0=敌人 1=队友 2=倒地 3=负标签`）。模型自带的类名（ONNX 元数据里的 `names`）优先级最低，被这一行覆盖——不少导出流程会把类名退化成 `0/1/2/3`，这一行就是把它们改回可读名字的地方。
+- **追踪标签**：逗号分隔，可写**名字**（`敌人,倒地`）也可写**下标**（`0,2`），留空 = 全部追踪。**不追踪的类别在检测器层就被滤掉**，不会进入追踪器，因此永远不会被瞄准——比在追踪器层过滤更彻底，也省掉无用的关联计算。
+- **档案键 = 模型文件名**（去扩展名、去 `.fp16`）：`apex_v11s_320.onnx` / `apex_v11s_320.fp16.onnx` / `apex_v11s_320.fp16.engine` 共用同一份档案；换模型时自动载入对应档案，改动时自动写回。档案字典本身不出现在参数表里，由界面自动维护。
+- **写错会喊出来**：追踪列表里的名字对不上（打错字、标签名还没填）或下标越界时，控制台会明确列出没匹配上的项。这种错误会让**所有目标被滤掉**（空集 = 一个都不追踪），必须显式提示而不是静默。
+
+实测：`apex_v11s_320.onnx` 确认为 **4 个类别（下标 0~3）**；档案生效后控制台打印 `0=敌人 1=队友(不追踪) 2=倒地 3=负标签(不追踪)`，追踪集合 `{0, 2}`，真实截图的检测结果只含「敌人」，队友与负标签被过滤。
+
+The detection panel keeps one label profile per YOLO model: the class names of that model, and **which classes are tracked**.
+
+- **Label names for this model**: comma-separated, matching class indices in order (`敌人,队友,倒地,负标签` → `0=敌人 1=队友 2=倒地 3=负标签`). Model-native names (the `names` entry in the ONNX metadata) have the lowest priority and are overridden here — many export pipelines degrade class names to `0/1/2/3`, and this is where they become readable again.
+- **Tracked labels**: comma-separated, either **names** (`敌人,倒地`) or **indices** (`0,2`); empty = track everything. **Untracked classes are filtered inside the detector**, so they never reach the tracker and can never be aimed at — stricter and cheaper than filtering inside the tracker.
+- **The archive key is the model file name** (extension and `.fp16` stripped): `apex_v11s_320.onnx` / `apex_v11s_320.fp16.onnx` / `apex_v11s_320.fp16.engine` share one profile; switching models loads the matching profile, edits write back automatically. The archive dictionary itself is hidden from the parameter table — the UI maintains it.
+- **Typos are reported**: a tracked name that matches nothing (typo, label names not filled in yet) or an out-of-range index is listed explicitly on the console. Such a mistake filters out **every** target (an empty set tracks nothing), so it must be surfaced instead of failing silently.
+
+Measured: `apex_v11s_320.onnx` has **4 classes (indices 0~3)**. With the profile applied the console prints `0=敌人 1=队友(不追踪) 2=倒地 3=负标签(不追踪)`, the tracked set is `{0, 2}`, and a real screenshot yields only 「敌人」 — teammates and the negative class are filtered out.
+
 ### 专用检测器：AimLab 颜色检测 / Dedicated detector: AimLab color detection（`aimlab_color_detector.py`）
 
 针对 AimLab 目标球的专用检测器，作为 YoloDetector 之外的第二选择出现在 UI「检测」段的模块列表中。三个颜色槽位与游戏内设置一一对应（默认 / 命中 / 未命中目标颜色，默认值蓝 `#00FFFF` / 金 `#EDC709` / 蓝 `#00FFFF`，按 hex 标定色相中心 ± 容差）。原理：RGB 转 HSV 后对启用的颜色槽位做 `inRange` 掩码合并，饱和度 / 明度下限排除灰白棋盘格背景，绿色横条（H≈60）因色相相距较远被天然排除；`connectedComponentsWithStats` 给出外接框，再按圆形度过滤（长宽比 ≤1.6、填充率 ≥0.55）剔除辉光光晕与地面反光条。
@@ -103,107 +123,60 @@ A dedicated detector for AimLab target balls, listed alongside YoloDetector in t
 
 ## 执行模块（ExecutionModule）· `deadeye/execution_module` / Execution Module
 
-统一接口 `update_targets(frame, target_list)`；内置辅助瞄准（`DeadEyeAutoAimingModule`）与标注视频写出（`VideoWriterOutput`：画框 + ID，默认输出 `output/annotated.mp4`）。
+统一接口 `update_targets(frame, target_list)`。仓库自带两个执行模块：
+
+| 模块 Module | 作用 What it does |
+|---|---|
+| `SimplePidAimModule` | **最基础的 PID 辅助瞄准示例**：死区 + 双轴 PID + 单帧限幅，把「准星 → 目标中心」的误差变成鼠标位移<br>the most basic PID aim-assist example: deadband + dual-axis PID + per-frame clamp |
+| `VideoWriterOutput` | 标注视频写出：画框 + ID，默认输出 `output/annotated.mp4`<br>annotated-video writer (boxes + IDs), default `output/annotated.mp4` |
+
+> 仓库只提供**一个最基础的 PID 示例**作为执行模块示例。想要更完整的控制律（误差整形、增益调度、速度前馈、辅助吸附……），
+> 自己继承 `ExecutionModule` 实现 `update_targets` 就行——框架只关心「你把位移发出去」这一件事。
+> 把类放进 `deadeye/execution_module/`（或其子包），界面按包扫描自动发现它。
+
+Unified `update_targets(frame, target_list)` interface. Two execution modules ship with the repo:
+
+| Module | What it does |
+|---|---|
+| `SimplePidAimModule` | **The most basic PID aim-assist example**: deadband + dual-axis PID + per-frame clamp, turning the *crosshair → target centre* error into mouse displacement |
+| `VideoWriterOutput` | Annotated-video writer (boxes + IDs), default `output/annotated.mp4` |
+
+> This repo ships **one most-basic PID example** as the execution-module sample. A fuller control law (error shaping, gain scheduling, velocity feed-forward, adhesion assist, …) is yours to write: subclass `ExecutionModule`, implement `update_targets`, drop the class into `deadeye/execution_module/` — the UI discovers it by scanning the package.
 
 ## 控制模块（MouseControlModule）· `deadeye/execution_module` / Mouse Control Module
 
 统一接口 `move_mouse(dx, dy)`（**相对**位移，与控制律输出一致）与 `click_left_button()`；框架自带占位实现 `SimpleMouseController`（只打印提示、不真的动鼠标）。
 
-在界面里它是「执行」之后的第 5 段「控制」，与其它段一样可选模块、可配参数、可选择是否显示在左栏。启动流水线时，界面按该段的选择实例化鼠标控制模块，并注入给执行模块（`DeadEyeAutoAimingModule(mouse_controller=…)`）——执行模块显式声明了这个参数才会收到注入，其余执行模块不受影响。
+在界面里它是「执行」之后的第 5 段「控制」，与其它段一样可选模块、可配参数、可选择是否显示在左栏。启动流水线时，界面按该段的选择实例化鼠标控制模块，并注入给执行模块（`SimplePidAimModule(mouse_controller=…)`）——执行模块显式声明了这个参数才会收到注入，其余执行模块不受影响。
 
 框架本身只附带占位实现 `SimpleMouseController`（不会真的动鼠标）。把任意 `MouseControlModule` 子类放进 `deadeye/execution_module/`（或作为其子包）即可在「控制」段选到它：界面按包扫描自动发现这些类，并按 `ConfigurableMixin` 的声明渲染其参数。
 
-### 辅助瞄准控制律 / Aim control law
+### 基础 PID 示例的控制律 / The basic PID example's control law
 
 ```
-e'      = shape(e)                          # 死区（默认 1.5px，可设 0.5px 亚像素）
-                                              atan 模式: B·atan(A·(2|e|−dz))：小误差近似线性，大误差平滑封顶
-Kp_eff  = Kp · (1 + schedule · |v_target|)   # 连续增益调度（v 来自追踪层 KF）
-out     = Kp_eff·e' + Ki·Σe' + Kd_axis·Δe' + vff·v_target
-          → 积分回弹 anti-windup → max_movement 安全限幅 → 输出限速（px/帧）
+error = 目标中心 − 准星 / error = target centre − crosshair
+e     = (|error| ≤ deadzone) ? 0 : error   # 死区：消掉锁定后的高频微颤
+P = Kp·e
+I = Ki·∫e dt                              # 积分限幅 ±100 px·s，防 windup
+D = Kd·de/dt
+out = clamp((P + I + D) · 灵敏度, ±单帧上限) # clamp to ±max_output
 ```
 
 | 参数 Parameter | 默认 Default | 说明 Description |
 |---|---|---|
-| Kp / Ki | 0.3 / 5.0 每秒 | Ki 按时间归一化，积分另设输出限幅（默认 30px），瞄准环频率从 60 到 300Hz 变化时手感保持一致<br>Ki normalized by time with a clamped integral output, so feel stays consistent from 60 to 300Hz loops |
-| Kd（X）/ Kd（Y） | 0 / 0 | 微分默认双轴关闭：高频检测抖动除以毫秒级 dt 会被放大成随机输出<br>both derivatives off by default; per-pixel detection noise divided by a millisecond dt becomes random output |
-| 死区 Deadband | 0.5 px（随框比例默认关） | 亚像素死区；削减式边界（死区外输出与超出量成正比）在边界处连续过零，避免硬边界死区的极限环抖振；大目标可开「随框比例」放大静默区<br>sub-pixel floor; subtractive boundary (output ∝ overshoot beyond the band) crosses zero continuously, avoiding the limit-cycle jitter of hard deadbands; box-proportional scaling optional for large targets |
-| 误差整形 Shaping | linear（可选 atan） | atan 软饱和：斜率 `atan_slope`、上限 `atan_ceiling`，甩枪平滑封顶无折角<br>atan soft saturation with slope `atan_slope` and cap `atan_ceiling`; flicks saturate smoothly |
-| 输出限速 Slew cap | 15 px/帧 | 输出即 px/帧（速度本身），按轴限幅构成甩枪速度天花板<br>the output is px/frame (speed itself); the per-axis cap forms the flick-speed ceiling |
-| 输出平滑 Smoothing | 0.6 | 输出端 EMA：恒定跟踪全透传，只衰减 ±1px 级的符号交替噪声，消除锁定后的微颤（0 关闭）<br>output-side EMA: transparent for constant tracking, attenuates alternating +-1px noise that causes lock jitter (0 disables) |
-| 速度前馈 / 增益调度 Feed-forward / scheduling | 0 / 0 | KF 速度补偿运动相位滞后；Kp 随目标速度连续放大（无切换抖振）<br>Kalman velocity compensates motion phase lag; Kp scales continuously with target speed |
+| Kp | 0.30 | 比例增益：输出与误差成正比，收敛速度由此决定<br>proportional gain: output ∝ error, sets the convergence rate |
+| Ki | 0（每秒） | 积分增益：补掉稳态误差；按时间归一化，60→300Hz 的瞄准环手感一致<br>integral gain: removes steady-state error; time-normalized, so the feel holds from 60 to 300 Hz loops |
+| Kd | 0 | 微分增益：按误差变化率补偿滞后；检测抖动大时慎开<br>derivative gain: compensates lag by error rate; watch out for detection noise |
+| 死区 Deadband | 1.5 px | 误差小于它就不动，避免锁在目标上时的高频微颤<br>errors below it produce no motion, killing the jitter once locked on |
+| 灵敏度 Sensitivity | 1.0 | 输出总倍率<br>overall output multiplier |
+| 单帧最大位移 Max output | 15 px/帧 | 每帧最多挪多少像素：既是速度天花板，也防止一次性甩太远<br>pixels movable per frame: the speed ceiling, and a guard against wild flicks |
+| 瞄准范围 Aim range | 1.5（框尺寸倍数） | 目标中心离准星超过「框宽 × 该值」就不去拽，避免画面边缘的目标把视角拉飞<br>targets further than *box width × this* are ignored, so an off-screen target cannot yank the view |
 
-Unified `update_targets(frame, target_list)` interface; ships the aim assist (`DeadEyeAutoAimingModule`) and the annotated-video writer (`VideoWriterOutput`, default `output/annotated.mp4`).
+**目标选择**：每帧选离准星最近、且在瞄准范围内的那个目标。
+**亚像素累积**：单帧输出常小于 1px，实现上把余数累积起来再按整数下发——否则逐帧取整会让瞄准在「已经瞄得比较准」时完全不动。
 
-The aim control law combines a deadband (terminal-jitter kill, sub-pixel capable), optional atan soft-saturation shaping (near-linear for small errors, smoothly capped for flicks), a dual-axis PID with the Y derivative off by default, continuous velocity-based gain scheduling, Kalman-velocity feed-forward, integral-rebound anti-windup and a px/frame output slew cap. Defaults mirror battle-tested tuning (see table above: Kp=Ki=0.3 integral-dominant, Kd=0.01/0, deadzone 1.5px, slew cap 15px/frame). All parameters are auto-generated UI fields.
-
-### 瞄准模式 / Aim modes
-
-执行段的「瞄准模式」下拉在两种控制律之间切换，**运行中可实时切换**（其余参数仍是下次启动生效）：
-
-| | 死锁模式 `lock` | 辅助吸附 `assist` |
-|---|---|---|
-| 控制律 | 双轴 PID（18 项参数） | 牵引 + 粘滞（4 项参数） |
-| 目标选择 | sticky：一次瞄准期间只跟一个目标 | 同左（两种模式共用） |
-| 生效范围 | 中心距离 > 框宽×`auto_aim_range_x` 不动 | 同一条范围门，此时语义是**吸附圈** |
-
-**目标生命周期（两种模式共用）**：按下左键锁最近目标；按住期间准星挪到哪、目标出不出圈都不换，
-只有旧目标从列表里消失才换当前最近目标；**松开左键会清目标记忆**，再按下时重新锁最近目标
-（想换目标就松开再按）。
-
-#### 辅助吸附模式 / Aim assist adhesion mode
-
-```
-# 牵引（每帧）
-e     = 目标中心 − 准星
-e_eff = sign(e)·max(0, |e| − assist_rest_radius)   # 削减式静止带：没有它牵引会把准星吸到正中心
-pull  = e_eff · (1 − exp(−assist_pull · dt)) · gain  # dt 归一化 × 有效强度
-out   = clamp(pull, ±assist_max_speed)              # px/帧硬顶
-
-# 让位：玩家自己在朝目标靠近 → 辅助降档；飘走或不动 → 满强度
-player = (pos − pos_prev) − last_injected           # 反推玩家自己的位移
-n_away = 单位向量(准星 − 目标中心)                  # 背离中心方向
-radial = player · n_away                            # >0 离开，<0 靠近
-if radial < 0:
-    closing = −radial / dt                          # px/s
-    t = closing / (closing + 400)                   # 参考尺度 400 px/s
-    scale = 1 − (1 − assist_yield) · t              # 最多降到 assist_yield 倍
-else:
-    scale = 1
-
-# 爬升：有效强度缓慢逼近 scale（人手的渐进修正，不是上来就满力）
-gain += (scale − gain) · (1 − exp(−dt / assist_ramp))
-
-# 粘滞（仅 assist_stick > 0 且准星在目标框内）
-if |player| ≤ 200:                                  # 超阈值视为估计不可信（甩枪 / 丢帧）
-    outward = player · n_away                        # >0 = 正在离开中心
-    if outward > 0: out −= assist_stick · outward · n_away   # 只衰减「离开」分量
-```
-
-| 参数 | 默认 | 范围 | 作用 |
-|---|---|---|---|
-| `assist_pull` | 6.0 | 0~30（1/s） | 牵引强度 |
-| `assist_max_speed` | 3.0 | 0.5~50（px/帧） | 牵引限速 |
-| `assist_rest_radius` | 4.0 | 0~30（px） | 牵引静止半径 |
-| `assist_stick` | 0.0 | 0~1 | 粘滞强度（0 = 关） |
-| `assist_yield` | 0.2 | 0~1 | 让位系数：玩家自己靠近时辅助保留的比例（1 = 不让位） |
-| `assist_ramp` | 0.15 | 0~1（秒） | 辅助爬升时间常数（0 = 立即到位） |
-
-> 让位的趋势只看**玩家自己的位移**（已扣掉辅助自己的注入），不看准星-目标的总距离——
-> 总距离里混着我们自己的牵引，会让辅助把自己判定成"在靠近"而反复降档，产生周期抖动。
-
-粘滞依赖 `move_mouse` 精确按注入量移动光标；驱动不精确时会有轻微漂移，所以默认关闭。
-
-> 浮点牵引在 5~20px 误差下只有 0.02~0.38 px/帧，实现上会把**亚像素余数累积**后再按整数下发，
-> 否则取整会让辅助在"已经瞄得比较准"时完全不动。退出时会打印一行运行统计
-> （收到帧数 / 瞄准开启帧数 / 无目标帧数 / 目标出圈帧数 / 实际位移帧数），用于判断"没吸附"的原因。
-
-Adhesion mode adds a gentle pull plus optional stickiness on top of the PID path, with only four
-parameters. The pull closes a fraction of the aim error per frame (dt-normalized, capped in px/frame)
-and never converges to the exact center because of the rest radius; stickiness only damps the
-*outward* component of the player's own motion, estimated as the crosshair delta minus what we
-injected ourselves. Both modes share the same sticky target lifecycle: one target per aim session,
-switch targets by releasing and pressing the left mouse button again.
+**Target selection**: the nearest target to the crosshair that is still inside the aim range.
+**Sub-pixel accumulation**: a frame's output is often below 1 px, so the remainder is carried over and only whole pixels are dispatched — rounding each frame away would freeze the aim exactly when it is nearly on target.
 
 ## CUDA 部署与工具链 / CUDA Deployment & Toolchain
 
@@ -214,7 +187,7 @@ python tools/export_yolo.py weights/model.pt --format onnx --imgsz 320   # pt ->
 python tools/convert_fp16.py weights/                                    # FP16 混合精度转换（体积减半，带加载自检）
 python tools/build_engines.py weights/*.onnx                             # 构建 TRT 引擎（timing cache + 元数据 sidecar）
 python tools/benchmark.py weights/ --engine --cpu                        # 后端基准对比
-python -m pytest tests/ -q                                               # 单元测试（122 项）
+python -m pytest tests/ -q                                               # 单元测试（128 项）
 ```
 
 - **引擎缓存**：sidecar JSON 记录类别名 / imgsz / end2end / 精度 / TRT 版本与 ONNX mtime，加载引擎即得全部解码参数，过期自动重建；TRT 11 精度跟随模型，FP16 引擎自动优先 `.fp16.onnx` 构建。
@@ -227,22 +200,20 @@ No system-level CUDA setup needed on Windows: `cuda_env.py` auto-registers CUDA 
 1. 执行 `main.py` 启动图形界面（Qt Widgets，深 / 浅 / 跟随系统主题，中英双语）：左栏是按数据流排序的五段流水线「输入 → 检测 → 追踪 → 执行 → 控制」，点某一段在右侧配置该段的模块与参数（模型路径、置信度 / IoU、推理设备、追踪参数、控制律参数等）；底部运行条显示状态与 FPS，并提供「辅助瞄准 / 自动扳机」开关（未运行时即启动初始值）与开始运行 / 暂停 / 继续。
 2. 默认快捷键：`P` 暂停/继续；`O` 退出；`鼠标左键` 按住开启自动瞄准。
 3. 瞄准开关 = 「运行条开关（常开）」**或**「按住鼠标左键」：在游戏里按住左键即开启瞄准，松开即关；手动打开运行条开关则一直开着，不会被游戏里的一次松手顶掉。判定「这次点击算不算点在我们界面上」按**实际叠放顺序**做（Win32 命中测试），不是按窗口的几何矩形——否则窗口压住屏幕中心时，玩家在屏幕中心开枪会被误判成点界面自己，瞄准永远打不开。
-4. 执行段的「瞄准模式」下拉可在运行中切换：`死锁模式`（完整 PID 锁定）/ `辅助吸附`（牵引 + 粘滞，参数只有 4 项）。一次瞄准期间只跟一个目标，松开左键会清记忆、再按重新锁最近目标。
+4. 执行段默认是「基础 PID 辅助瞄准」示例：死区 + 双轴 PID + 单帧限幅，`Kp / Ki / Kd / 死区 / 灵敏度 / 单帧最大位移 / 瞄准范围` 都能在界面上直接调；换成你自己的执行模块后，界面里的一切照旧。
 5. 每一段都能选择是否显示在左栏：点段名右侧的眼睛按钮收进左栏，或用左栏「模块」菜单里的勾选随时调回来。隐藏**只影响界面**——流水线照常工作，被隐藏的段照样实例化、照样参与运行。
 6. **抓取区固定在屏幕中心**（默认 320×320），检测器看到的是那一块屏幕上此刻显示的东西：游戏全屏在前才能看到目标；若控制台或本窗口压在上面，看到的就是控制台/界面（启动时会在控制台打印提示）。
-7. 退出时控制台会打印两行诊断：`瞄准开关: 左键按下 N 次 / 抬起 N 次 / 落在界面被拦 N 次 / 常开开关 开|关` 与 `瞄准统计: 收到 N 帧 / 瞄准开启 N 帧 / 无目标 N 帧 / 目标出圈 N 帧 / 实际位移 N 帧`——「没吸附」先看这两行就能定位是没开开关、没目标还是出圈。
-8. **逐帧调试录像**（执行段 →「逐帧调试录像」开关）：每一帧连同当时的状态写进 `output/aim_debug.mp4`，**退出程序时落盘**。画面上标着检测框（绿）/ 当前瞄准目标（橙）、准星位置与轨迹、从准星指向目标中心的牵引方向、这一帧实际注入的位移；右侧是状态文本（开关 / 有无目标 / 误差 / 牵引 / 输出 / 增益 / 是否正在吸附），底部是「准星→目标距离」趋势线——**线往下走就是在吸附**。录像按 60fps 播放，流水线跑得更快时是慢放，可以逐帧核对。另有逐帧 CSV（`debug_log` 开关）→ `output/aim_debug.csv`。
-9. 环境安装见 `requirements.txt`（宽松约束）或 `requirements-freeze.txt`（精确复现基准环境：Python 3.12 + torch 2.11 cu130 + TRT 11.4 + onnxruntime-gpu 1.31）。
+7. 退出时控制台会打印一行诊断：`瞄准开关: 左键按下 N 次 / 抬起 N 次 / 落在界面被拦 N 次 / 常开开关 开|关`——「没反应」先看这行就能定位是没开开关还是点击被界面吃掉了。
+8. 环境安装见 `requirements.txt`（宽松约束）或 `requirements-freeze.txt`（精确复现基准环境：Python 3.12 + torch 2.11 cu130 + TRT 11.4 + onnxruntime-gpu 1.31）。
 
 1. Run `main.py` to open the UI (Qt Widgets, dark / light / follow-system theme, English & Chinese): the left rail lists the five pipeline stages in data-flow order (*Input → Detection → Tracking → Execution → Control*); selecting one shows its module picker and parameters (model path, conf/IoU, device, tracking and control-law settings) on the right. The run bar shows status and FPS, hosts the Auto aim / Auto shoot switches (startup defaults while idle) and Start / Pause / Continue.
 2. Default hotkeys: `P` pause/resume, `O` exit, hold left mouse button to enable auto-aim.
 3. The aim is on when the run-bar switch is **on** *or* the **left mouse button is held** — holding LMB in the game enables it, releasing disables it, and an explicitly enabled switch stays on instead of being cancelled by an in-game click. "Is this click on our own UI?" is decided by the real stacking order (Win32 hit test), not by the window rectangle: with a rectangle test, a window covering the screen centre makes every gameplay shot look like a UI click and the aim can never be enabled.
-4. The Execution stage has an *Aim mode* dropdown that switches live between `Lock mode` (full PID lock) and `Aim assist` (pull + stickiness, four parameters). One target per aim session — release the left mouse button to clear the target memory and press again to re-lock the nearest target.
+4. The Execution stage ships a *Basic PID aim assist* example: deadband + dual-axis PID + per-frame clamp, with `Kp / Ki / Kd / deadband / sensitivity / max output / aim range` all editable in the UI. Swap in your own execution module and everything else stays the same.
 5. Every stage can be shown or hidden in the left rail: click the eye next to the stage name to tuck it away, or tick it back in the rail's *Modules* menu. Hiding **only affects the UI** — the pipeline keeps running, and a hidden stage is still instantiated and still part of the run.
 6. The **capture region is fixed at the screen centre** (320×320 by default): the detector sees whatever is on screen there, so the game has to be in front. If the console or this window covers it, the detector sees the console/UI instead (a hint is printed at startup).
-7. Two diagnostic lines are printed on exit — `瞄准开关: …` and `瞄准统计: …` — which tell you whether the aim was never enabled, had no target, was out of range, or simply never moved.
-8. **Per-frame debug video** (Execution stage → *Per-frame debug video* switch): every frame is written to `output/aim_debug.mp4` together with its state, and the file is finalized **when the program exits**. The picture marks the detected boxes (green) / the current aim target (orange), the crosshair and its trail, the pull direction from crosshair to target centre, and the displacement actually injected that frame; the side panel lists the state (switch / target or not / error / pull / output / gain / attracting or not), and the bottom plots the *crosshair→target distance* over time — **a line going down means it is attracting**. Playback is 60 fps, so a faster pipeline plays back in slow motion for frame-by-frame checking. A per-frame CSV (`debug_log` switch) goes to `output/aim_debug.csv`.
-9. Install via `requirements.txt` (loose) or `requirements-freeze.txt` (exact reproduction of the benchmark environment).
+7. One diagnostic line is printed on exit — `瞄准开关: …` — telling you whether the aim was never enabled or whether in-game clicks were swallowed by the UI window.
+8. Install via `requirements.txt` (loose) or `requirements-freeze.txt` (exact reproduction of the benchmark environment).
 
 ### 效果演示 / Demonstration
 

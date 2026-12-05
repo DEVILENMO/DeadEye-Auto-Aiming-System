@@ -22,6 +22,14 @@ def _class_by_name(name: str):
     raise AssertionError(f'找不到模块类 {name}')
 
 
+def _class_by_name_or_none(name: str):
+    """按类名找模块；找不到返回 None（本地私用模块在公开仓库里不存在）。"""
+    try:
+        return _class_by_name(name)
+    except AssertionError:
+        return None
+
+
 def test_every_field_has_bilingual_label_and_valid_group():
     missing = []
     for cls in _all_configurable_classes():
@@ -43,11 +51,20 @@ def test_module_names_cover_all_modules():
     assert names <= set(i18n.MODULE_NAMES), f'缺模块显示名: {names - set(i18n.MODULE_NAMES)}'
 
 
-def test_hidden_fields_are_the_two_runtime_switches():
-    assert i18n.HIDDEN_FIELDS == {
-        ('DeadEyeAutoAimingModule', 'enable_auto_aim'),
-        ('DeadEyeAutoAimingModule', 'enable_auto_shoot'),
+def test_hidden_fields_are_the_runtime_switches_and_the_label_archive():
+    """隐藏字段 = 运行条接管的两个开关 + 由界面自动维护的标签档案字典。
+
+    本机装了本地扩展模块时还会多出它自己的两个开关（公开仓库里没有那个扩展）。
+    """
+    public = {
+        ('SimplePidAimModule', 'enable_auto_aim'),
+        ('SimplePidAimModule', 'enable_auto_shoot'),
+        ('YoloDetector', 'model_labels'),
     }
+    assert public <= i18n.HIDDEN_FIELDS
+    for class_name, key in i18n.HIDDEN_FIELDS - public:
+        spec = {f.key for f in _class_by_name(class_name).get_config_spec()}
+        assert key in spec, f'{class_name}.{key} 不在 spec 里'
 
 
 def test_ui_text_keys_match_across_languages():
@@ -78,7 +95,10 @@ def test_field_visibility_rules_reference_real_choice_fields():
 
 def test_choice_labels_are_valid_choices():
     for (class_name, key), mapping in i18n.CHOICE_LABELS.items():
-        spec = {f.key: f for f in _class_by_name(class_name).get_config_spec()}
+        cls = _class_by_name_or_none(class_name)
+        if cls is None:
+            continue          # 本地私用模块（公开仓库里没有）→ 这段元数据闲置
+        spec = {f.key: f for f in cls.get_config_spec()}
         assert spec[key].field_type == 'choice'
         assert set(mapping) <= set(spec[key].choices or [])
         for value, labels in mapping.items():

@@ -22,7 +22,13 @@ from deadeye.detection_module.backends.base import BaseInferBackend
 from deadeye.detection_module.backends.onnx_backend import OnnxRuntimeBackend
 from deadeye.detection_module.backends.tensorrt_backend import ENGINE_EXTS, TensorRTBackend
 from deadeye.detection_module.backends.ultralytics_backend import UltralyticsBackend
-from deadeye.detection_module.postprocess import decode_detections, format_targets
+from deadeye.detection_module.label_profile import (
+    normalize_profiles,
+    parse_track,
+    profile_key,
+    unmatched_track_items,
+)
+from deadeye.detection_module.postprocess import decode_detections, filter_by_class, format_targets
 from deadeye.detection_module.preprocess import Letterboxer
 
 ULTRALYTICS_EXTS = ('.pt',)
@@ -64,6 +70,9 @@ class YoloDetector(DetectModule, ConfigurableMixin):
         cls.register_bool('use_tensorrt_ep', False, label='ONNX 走 TRT EP(实验)')
         cls.register_bool('use_cuda_graph', True, label='TRT 引擎 CUDA Graph')
         cls.register_str('class_names', '', label='类别名覆盖(逗号分隔,可空)')
+        cls.register_str('label_names', '', label='本模型标签名(逗号分隔)')
+        cls.register_str('label_track', '', label='追踪标签(名称或下标,逗号分隔)')
+        cls.register_json('model_labels', {}, label='各模型标签档案')
 
     def __init__(
         self,
@@ -76,6 +85,9 @@ class YoloDetector(DetectModule, ConfigurableMixin):
         use_tensorrt_ep: bool = False,
         use_cuda_graph: bool = True,
         class_names: str = '',
+        label_names: str = '',
+        label_track: str = '',
+        model_labels: dict | None = None,
         **kwargs,
     ):
         self.conf_threshold = float(conf_threshold)
@@ -92,8 +104,29 @@ class YoloDetector(DetectModule, ConfigurableMixin):
         self.last_pre_ms = 0.0
         self.last_post_ms = 0.0
 
+        # 标签档案：按模型归档「标签名 + 哪些标签参与追踪」
+        self._profiles = normalize_profiles(model_labels)
+        self.label_names = str(label_names)
+        self.label_track = str(label_track)
+        self._track_ids: set[int] | None = None      # None = 全部标签都追踪
+
         override_names = _parse_class_names(class_names)
         self.load_model(model_path, override_names)
+
+    # -------------------------------------------------- 标签档案
+
+    def _profile_for(self, model_path: str) -> dict:
+        return self._profiles.get(profile_key(model_path)) or {}
+
+    def _label_summary(self) -> str:
+        """给控制台看的一行：每个标签的名字与是否追踪。"""
+        if self.model is None or not self.model.meta.names:
+            return ''
+        parts = []
+        for index, name in sorted(self.model.meta.names.items()):
+            tracked = self._track_ids is None or int(index) in self._track_ids
+            parts.append(f'{index}={name}{"" if tracked else "(不追踪)"}')
+        return ' '.join(parts)
 
     # -------------------------------------------------- 模型加载
 
@@ -114,17 +147,41 @@ class YoloDetector(DetectModule, ConfigurableMixin):
         if override_names:
             backend.meta.names = override_names
 
+        # 标签档案优先：档案里的标签名 > 本模型标签名 > 全局类别名覆盖 > 模型自带
+        profile = self._profile_for(model_path)
+        names_text = profile.get('names') or self.label_names
+        if names_text:
+            backend.meta.names = _parse_class_names(names_text)
+
         self.model = backend
         self._ultralytics_raw = backend if isinstance(backend, UltralyticsBackend) else None
         if not isinstance(backend, UltralyticsBackend):
             h, w = backend.meta.input_size
             self._letterboxer = Letterboxer(h, w)
 
+        # 追踪集合：用生效后的标签名解析（写名字或下标都行）；空 = 全部追踪
+        effective_names = ([str(v) for _, v in sorted(backend.meta.names.items())]
+                           if backend.meta.names else [])
+        track_text = profile.get('track') or self.label_track
+        self._track_ids = parse_track(track_text, effective_names)
+
+        # 追踪列表写错 = 所有目标都被滤掉且毫无提示，这里必须喊出来
+        unmatched = unmatched_track_items(track_text, effective_names)
+        if unmatched:
+            print(f'YoloDetector 警告：追踪标签 {unmatched} 没有匹配到任何标签'
+                  f'（当前标签名：{effective_names or "无"}），这些项会被忽略。')
+        if self._track_ids is not None and not self._track_ids:
+            print('YoloDetector 警告：追踪列表为空且没有任何匹配项，'
+                  '所有检测都会被过滤 —— 不会追踪到任何目标。')
+
         print(f'YoloDetector: {backend!r} | backend={backend.backend_name} | '
               f'conf={self.conf_threshold} iou={self.iou_threshold}')
+        summary = self._label_summary()
+        if summary:
+            print(f'YoloDetector 标签: {summary}')
         if not backend.meta.names:
             print('警告：模型未携带类别名元数据，将使用类别下标作为名称；'
-                  '可在「类别名覆盖」中填入逗号分隔的名称。')
+                  '可在「本模型标签名」中填入逗号分隔的名称。')
 
     def on_exit(self):
         if self.model is not None:
@@ -143,6 +200,7 @@ class YoloDetector(DetectModule, ConfigurableMixin):
             dets = self._ultralytics_raw.detect(img, conf=self.conf_threshold, iou=self.iou_threshold)
             self.last_infer_ms = (time.perf_counter() - t0) * 1000
             self.last_pre_ms = self.last_post_ms = 0.0
+            dets = filter_by_class(dets, self._track_ids)
             return format_targets(dets, self.model.meta.names)
 
         t0 = time.perf_counter()
@@ -161,6 +219,7 @@ class YoloDetector(DetectModule, ConfigurableMixin):
             layout='auto',
             end2end_meta=self.model.meta.end2end,
         )
+        dets = filter_by_class(dets, self._track_ids)
         targets = format_targets(dets, self.model.meta.names)
         t3 = time.perf_counter()
 

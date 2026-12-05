@@ -166,7 +166,7 @@ MODULE_NAMES: dict[str, dict[str, str]] = {
     'VideoFileCamera': {'zh': '视频文件', 'en': 'Video file'},
     'YoloDetector': {'zh': 'YOLO 检测器', 'en': 'YOLO detector'},
     'AimLabColorDetector': {'zh': 'AimLab 颜色检测', 'en': 'AimLab color detector'},
-    'DeadEyeAutoAimingModule': {'zh': '辅助瞄准', 'en': 'Aim assist'},
+    'SimplePidAimModule': {'zh': '基础 PID 辅助瞄准', 'en': 'Basic PID aim assist'},
     'VideoWriterOutput': {'zh': '标注视频写出', 'en': 'Annotated video writer'},
     'DeadEyeCore': {'zh': '目标追踪', 'en': 'Target tracking'},
     'SimpleMouseController': {'zh': '占位鼠标控制', 'en': 'Placeholder mouse control'},
@@ -180,15 +180,14 @@ GROUPS: dict[str, dict[str, str]] = {
     'capture': {'zh': '截屏', 'en': 'Capture'},
     'source': {'zh': '输入源', 'en': 'Source'},
     'model': {'zh': '模型', 'en': 'Model'},
+    'labels': {'zh': '标签', 'en': 'Labels'},
     'inference': {'zh': '推理', 'en': 'Inference'},
     'colors': {'zh': '颜色槽位', 'en': 'Color slots'},
     'thresholds': {'zh': '形状与阈值', 'en': 'Shape & thresholds'},
     'tracking': {'zh': '追踪', 'en': 'Tracking'},
     'aim_range': {'zh': '瞄准范围与限速', 'en': 'Aim range & limits'},
-    'assist': {'zh': '辅助吸附', 'en': 'Aim assist'},
     'pid': {'zh': 'PID 与平滑', 'en': 'PID & smoothing'},
     'deadband': {'zh': '死区与整形', 'en': 'Deadband & shaping'},
-    'feedforward': {'zh': '前馈与调度', 'en': 'Feed-forward & scheduling'},
     'output': {'zh': '输出', 'en': 'Output'},
     'debug': {'zh': '调试', 'en': 'Debug'},
     'device': {'zh': '设备', 'en': 'Device'},
@@ -219,6 +218,9 @@ FIELD_META: dict[str, dict[str, dict[str, str]]] = {
     'YoloDetector': {
         'model_path': _f('模型路径', 'Model path', 'model'),
         'class_names': _f('类别名覆盖(逗号分隔,可空)', 'Class name override (comma-separated, optional)', 'model'),
+        'label_names': _f('本模型标签名(逗号分隔)', 'Label names for this model (comma-separated)', 'labels'),
+        'label_track': _f('追踪标签(名称或下标,逗号分隔)', 'Tracked labels (name or index, comma-separated)', 'labels'),
+        'model_labels': _f('各模型标签档案', 'Per-model label profiles', 'labels'),
         'conf_threshold': _f('置信度阈值', 'Confidence threshold', 'inference'),
         'iou_threshold': _f('NMS IoU 阈值', 'NMS IoU threshold', 'inference'),
         'max_dets': _f('最大检测数', 'Max detections', 'inference'),
@@ -240,39 +242,16 @@ FIELD_META: dict[str, dict[str, dict[str, str]]] = {
         'max_aspect_ratio': _f('最大长宽比', 'Max aspect ratio', 'thresholds'),
         'min_fill_ratio': _f('最小填充率', 'Min fill ratio', 'thresholds'),
     },
-    'DeadEyeAutoAimingModule': {
-        'aim_mode': _f('瞄准模式', 'Aim mode', 'general'),
+    'SimplePidAimModule': {
         'enable_auto_aim': _f('启动自动瞄准', 'Start with auto aim on', 'general'),
         'enable_auto_shoot': _f('启动自动扳机', 'Start with auto shoot on', 'general'),
-        'auto_aim_range_x': _f('瞄准范围 X', 'Aim range X', 'aim_range'),
-        'auto_aim_range_y': _f('瞄准范围 Y', 'Aim range Y', 'aim_range'),
-        'aim_sensitive': _f('灵敏度', 'Sensitivity', 'aim_range'),
-        'max_movement': _f('最大移动', 'Max movement', 'aim_range'),
-        'max_step_per_frame': _f('输出限速(px/帧)', 'Output slew cap (px/frame)', 'aim_range'),
         'k_p': _f('PID Kp', 'PID Kp', 'pid'),
         'k_i': _f('PID Ki(每秒)', 'PID Ki (per second)', 'pid'),
-        'k_d': _f('PID Kd(X轴)', 'PID Kd (X axis)', 'pid'),
-        'k_d_y': _f('PID Kd(Y轴,默认关)', 'PID Kd (Y axis, off by default)', 'pid'),
-        'max_integral_output': _f('积分输出限幅(px)', 'Integral output clamp (px)', 'pid'),
-        'output_smoothing': _f('输出平滑(0=关)', 'Output smoothing (0 = off)', 'pid'),
-        'deadzone_x': _f('死区 X(px,下限)', 'Deadband X (px, floor)', 'deadband'),
-        'deadzone_y': _f('死区 Y(px,下限)', 'Deadband Y (px, floor)', 'deadband'),
-        'deadzone_box_ratio': _f('死区随框比例(默认关)', 'Deadband box ratio (off by default)', 'deadband'),
-        'shaping': _f('误差整形', 'Error shaping', 'deadband'),
-        'atan_slope': _f('atan 整形斜率', 'atan shaping slope', 'deadband'),
-        'atan_ceiling': _f('atan 整形上限(px)', 'atan shaping ceiling (px)', 'deadband'),
-        'velocity_gain_schedule': _f('增益调度(每px/frame速度)', 'Gain scheduling (per px/frame speed)', 'feedforward'),
-        'velocity_feedforward_x': _f('速度前馈 X', 'Velocity feed-forward X', 'feedforward'),
-        'velocity_feedforward_y': _f('速度前馈 Y', 'Velocity feed-forward Y', 'feedforward'),
-        'rebound_strength': _f('回弹强度', 'Rebound strength', 'feedforward'),
-        'assist_pull': _f('牵引强度(1/s)', 'Pull strength (1/s)', 'assist'),
-        'assist_max_speed': _f('牵引限速(px/帧)', 'Pull speed cap (px/frame)', 'assist'),
-        'assist_rest_radius': _f('牵引静止半径(px)', 'Pull rest radius (px)', 'assist'),
-        'assist_stick': _f('粘滞强度(0=关)', 'Stickiness (0 = off)', 'assist'),
-        'assist_yield': _f('让位系数(玩家靠近时)', 'Yield factor (player closing in)', 'assist'),
-        'assist_ramp': _f('辅助爬升时间(秒)', 'Assist ramp-up (s)', 'assist'),
-        'debug_log': _f('逐帧调试日志(输出/aim_debug.csv)', 'Per-frame debug log (output/aim_debug.csv)', 'debug'),
-        'debug_video': _f('逐帧调试录像(输出/aim_debug.mp4)', 'Per-frame debug video (output/aim_debug.mp4)', 'debug'),
+        'k_d': _f('PID Kd', 'PID Kd', 'pid'),
+        'deadzone': _f('死区(px)', 'Deadband (px)', 'deadband'),
+        'sensitivity': _f('灵敏度', 'Sensitivity', 'aim_range'),
+        'max_output': _f('单帧最大位移(px)', 'Max output per frame (px)', 'output'),
+        'aim_range': _f('瞄准范围(框尺寸倍数)', 'Aim range (box size multiplier)', 'aim_range'),
     },
     'VideoWriterOutput': {
         'output_path': _f('输出视频路径', 'Output video path', 'output'),
@@ -288,16 +267,14 @@ FIELD_META: dict[str, dict[str, dict[str, str]]] = {
 
 # 由底部运行条接管的字段：不在参数表里重复出现
 HIDDEN_FIELDS: set[tuple[str, str]] = {
-    ('DeadEyeAutoAimingModule', 'enable_auto_aim'),
-    ('DeadEyeAutoAimingModule', 'enable_auto_shoot'),
+    ('SimplePidAimModule', 'enable_auto_aim'),
+    ('SimplePidAimModule', 'enable_auto_shoot'),
+    # 各模型标签档案：由「本模型标签名 / 追踪标签」自动维护，不直接编辑
+    ('YoloDetector', 'model_labels'),
 }
 
 # 下拉项的显示文案：值本身是配置值，界面显示本地化文本
 CHOICE_LABELS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
-    ('DeadEyeAutoAimingModule', 'aim_mode'): {
-        'lock': {'zh': '死锁模式', 'en': 'Lock mode'},
-        'assist': {'zh': '辅助吸附', 'en': 'Aim assist'},
-    },
     ('DriverMouseController', 'fallback'): {
         'none': {'zh': '不兜底（只告警）', 'en': 'None (warn only)'},
         'sendinput': {'zh': '退回 SendInput 注入', 'en': 'Fall back to SendInput'},
@@ -305,32 +282,31 @@ CHOICE_LABELS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
 }
 
 # 字段可见性：(类名, 字段) -> (依赖字段, 允许取值)。无规则的字段始终可见
-FIELD_VISIBILITY: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
-    ('DeadEyeAutoAimingModule', 'max_movement'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'max_step_per_frame'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'k_p'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'k_i'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'k_d'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'k_d_y'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'max_integral_output'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'output_smoothing'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'deadzone_x'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'deadzone_y'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'deadzone_box_ratio'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'shaping'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'atan_slope'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'atan_ceiling'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'velocity_gain_schedule'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'velocity_feedforward_x'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'velocity_feedforward_y'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'rebound_strength'): ('aim_mode', ('lock',)),
-    ('DeadEyeAutoAimingModule', 'assist_pull'): ('aim_mode', ('assist',)),
-    ('DeadEyeAutoAimingModule', 'assist_max_speed'): ('aim_mode', ('assist',)),
-    ('DeadEyeAutoAimingModule', 'assist_rest_radius'): ('aim_mode', ('assist',)),
-    ('DeadEyeAutoAimingModule', 'assist_stick'): ('aim_mode', ('assist',)),
-    ('DeadEyeAutoAimingModule', 'assist_yield'): ('aim_mode', ('assist',)),
-    ('DeadEyeAutoAimingModule', 'assist_ramp'): ('aim_mode', ('assist',)),
-}
+FIELD_VISIBILITY: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}
+
+
+# ---------------------------------------------------------------- 本地私有扩展
+
+def _apply_local_extension() -> None:
+    """合并本地私有扩展（``deadeye/ui/i18n_local.py``）。
+
+    公开仓库里没有那个文件 → 这里什么都不做，界面只显示仓库自带的模块。
+    本机自用的模块（更完整的自动瞄准模块等）的文案与元数据都放在那个文件里。
+    """
+    from deadeye.ui import local_ext
+    ext = local_ext.load()
+    if ext is None:
+        return
+    MODULE_NAMES.update(getattr(ext, 'MODULE_NAMES', None) or {})
+    GROUPS.update(getattr(ext, 'GROUPS', None) or {})
+    for class_name, fields in (getattr(ext, 'FIELD_META', None) or {}).items():
+        FIELD_META.setdefault(class_name, {}).update(fields)
+    HIDDEN_FIELDS.update(getattr(ext, 'HIDDEN_FIELDS', None) or set())
+    CHOICE_LABELS.update(getattr(ext, 'CHOICE_LABELS', None) or {})
+    FIELD_VISIBILITY.update(getattr(ext, 'FIELD_VISIBILITY', None) or {})
+
+
+_apply_local_extension()
 
 
 # ---------------------------------------------------------------- 访问器

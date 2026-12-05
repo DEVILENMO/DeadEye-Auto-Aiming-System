@@ -229,6 +229,19 @@ def multiclass_nms(
     return dets
 
 
+def filter_by_class(dets: np.ndarray, keep: set[int] | None) -> np.ndarray:
+    """
+    按类别下标过滤检测结果；keep 为 None 表示全部保留。
+
+    追踪开关就落在这里：不追踪的标签不进追踪器，也就永远不会被瞄准。
+    """
+    if keep is None or dets is None or len(dets) == 0:
+        return dets
+    ids = dets[:, 5].astype(int)
+    mask = np.isin(ids, np.fromiter((int(k) for k in keep), dtype=np.int64, count=len(keep)))
+    return dets[mask]
+
+
 def format_targets(dets: np.ndarray, class_names: dict[int, str] | list[str]) -> list:
     """
     转换为流水线约定的目标格式：

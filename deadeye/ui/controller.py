@@ -27,18 +27,23 @@ from deadeye.base.configurable import ConfigurableMixin
 from deadeye.base.modules import BaseCamera, DetectModule, ExecutionModule, MouseControlModule
 from deadeye.core import DeadEyeCore
 from deadeye.detection_module import YoloDetector
-from deadeye.execution_module import DeadEyeAutoAimingModule
+from deadeye.detection_module.label_profile import profile_key
+from deadeye.execution_module import SimpleMouseController, SimplePidAimModule
 from deadeye.input_module import SimpleScreenShotCamera
-from deadeye.ui import i18n, settings as ui_settings, theme
+from deadeye.ui import i18n, local_ext, settings as ui_settings, theme
 from deadeye.ui.discovery import discover_subclasses
 from deadeye.ui.pipeline_panel import PipelinePanel
 from deadeye.ui.run_bar import RunBar
+
+# 执行段的默认模块：本机装了「高级自动瞄准模块」就用它，
+# 公开仓库里没有那个模块 → 退回仓库自带的「基础 PID 辅助瞄准」示例。
+DEFAULT_EXEC_MODULE = str(local_ext.attr('LOCAL_DEFAULT_EXEC', 'SimplePidAimModule'))
 
 DEFAULT_SELECTED = {
     'input': 'SimpleScreenShotCamera',
     'detect': 'YoloDetector',
     'tracking': 'DeadEyeCore',
-    'exec': 'DeadEyeAutoAimingModule',
+    'exec': DEFAULT_EXEC_MODULE,
     'control': 'SimpleMouseController',
 }
 
@@ -110,11 +115,9 @@ def build_module_maps(data: dict) -> tuple[dict[str, dict[str, type]], dict[str,
     if not class_maps['detect']:
         class_maps['detect'] = {'YoloDetector': YoloDetector}
     if not class_maps['exec']:
-        class_maps['exec'] = {'DeadEyeAutoAimingModule': DeadEyeAutoAimingModule}
+        class_maps['exec'] = {'SimplePidAimModule': SimplePidAimModule}
     if not class_maps['control']:
-        from deadeye.execution_module import auto_aim as _auto_aim
-        fallback_cls = _auto_aim.SimpleMouseController
-        class_maps['control'] = {fallback_cls.__name__: fallback_cls}
+        class_maps['control'] = {'SimpleMouseController': SimpleMouseController}
 
     saved = {
         'input': data.get('input_module'),
@@ -233,10 +236,51 @@ class Controller(QObject):
     def _on_param_changed(self, stage_id: str, class_name: str, key: str, value: Any) -> None:
         """参数改动：先存设置；aim_mode 是唯一热生效的参数，写回运行中的模块。"""
         self._schedule_save()
-        if class_name == 'DeadEyeAutoAimingModule' and key == 'aim_mode':
+        if key == 'aim_mode':
+            # 只有带模式切换的执行模块才处理（公开的 PID 示例没有模式概念）
             module = self._aim_module()
-            if module is not None:
+            if module is not None and hasattr(module, 'set_aim_mode'):
                 module.set_aim_mode(str(value))
+        if class_name == 'YoloDetector':
+            self._sync_label_profile(key, value)
+
+    # ------------------------------------------------------------ 标签档案（按模型）
+    #
+    # 「本模型标签名 / 追踪标签」是当前选中模型的档案；model_labels 按模型归档，
+    # 切换模型时自动载入对应档案，改动时自动写回。
+
+    def _label_params(self) -> dict:
+        return self.panel.params.setdefault('YoloDetector', {})
+
+    def _sync_label_profile(self, key: str, value: Any) -> None:
+        params = self._label_params()
+        profiles = params.get('model_labels')
+        if not isinstance(profiles, dict):
+            profiles = {}
+            params['model_labels'] = profiles
+
+        if key == 'model_path':
+            # 换模型 → 载入该模型的档案（没有档案就保持当前值，让用户直接改）
+            profile = profiles.get(profile_key(str(value))) or {}
+            names = profile.get('names', params.get('label_names', ''))
+            track = profile.get('track', params.get('label_track', ''))
+            params['label_names'] = names
+            params['label_track'] = track
+            form = self.panel._forms.get('detect')
+            if form is not None:
+                form.set_value('label_names', names)
+                form.set_value('label_track', track)
+            return
+
+        if key in ('label_names', 'label_track'):
+            # 改标签 → 写回当前模型的档案
+            current = profile_key(str(params.get('model_path', '')))
+            if not current:
+                return
+            profile = dict(profiles.get(current) or {})
+            profile['names'] = str(params.get('label_names', ''))
+            profile['track'] = str(params.get('label_track', ''))
+            profiles[current] = profile
 
     def settings_payload(self) -> dict:
         return {
@@ -278,10 +322,15 @@ class Controller(QObject):
         return self.panel.class_maps.get('exec', {}).get(self.panel.selected_module('exec'))
 
     def _aim_module(self):
+        """当前运行中的瞄准执行模块。
+
+        按鸭子类型找（带 ``enable_auto_aim`` 的那个），不绑定具体类：
+        公开仓库的「基础 PID 辅助瞄准」和本机的「高级自动瞄准模块」都能用。
+        """
         if self.core is None:
             return None
         for module in self.core.execution_modules:
-            if isinstance(module, DeadEyeAutoAimingModule):
+            if hasattr(module, 'enable_auto_aim'):
                 return module
         return None
 
@@ -348,7 +397,7 @@ class Controller(QObject):
 
         detect_cls = self.panel.class_maps['detect'].get(self.panel.selected_module('detect')) or YoloDetector
         camera_cls = self.panel.class_maps['input'].get(self.panel.selected_module('input')) or SimpleScreenShotCamera
-        exec_cls = self._exec_class() or DeadEyeAutoAimingModule
+        exec_cls = self._exec_class() or SimplePidAimModule
 
         if detect_cls is YoloDetector:
             model_path = str(self._raw_config(detect_cls).get('model_path', '')).strip()
