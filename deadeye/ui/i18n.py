@@ -253,6 +253,8 @@ FIELD_META: dict[str, dict[str, dict[str, str]]] = {
         'assist_max_speed': _f('牵引限速(px/帧)', 'Pull speed cap (px/frame)', 'assist'),
         'assist_rest_radius': _f('牵引静止半径(px)', 'Pull rest radius (px)', 'assist'),
         'assist_stick': _f('粘滞强度(0=关)', 'Stickiness (0 = off)', 'assist'),
+        'assist_yield': _f('让位系数(玩家靠近时)', 'Yield factor (player closing in)', 'assist'),
+        'assist_ramp': _f('辅助爬升时间(秒)', 'Assist ramp-up (s)', 'assist'),
         'debug_log': _f('逐帧调试日志(输出/aim_debug.csv)', 'Per-frame debug log (output/aim_debug.csv)', 'debug'),
     },
     'VideoWriterOutput': {
@@ -299,6 +301,8 @@ FIELD_VISIBILITY: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     ('DeadEyeAutoAimingModule', 'assist_max_speed'): ('aim_mode', ('assist',)),
     ('DeadEyeAutoAimingModule', 'assist_rest_radius'): ('aim_mode', ('assist',)),
     ('DeadEyeAutoAimingModule', 'assist_stick'): ('aim_mode', ('assist',)),
+    ('DeadEyeAutoAimingModule', 'assist_yield'): ('aim_mode', ('assist',)),
+    ('DeadEyeAutoAimingModule', 'assist_ramp'): ('aim_mode', ('assist',)),
 }
 
 

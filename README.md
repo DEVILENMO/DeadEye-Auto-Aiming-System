@@ -147,15 +147,27 @@ The aim control law combines a deadband (terminal-jitter kill, sub-pixel capable
 # 牵引（每帧）
 e     = 目标中心 − 准星
 e_eff = sign(e)·max(0, |e| − assist_rest_radius)   # 削减式静止带：没有它牵引会把准星吸到正中心
-pull  = e_eff · (1 − exp(−assist_pull · dt))        # dt 归一化，60↔300Hz 手感一致
+pull  = e_eff · (1 − exp(−assist_pull · dt)) · gain  # dt 归一化 × 有效强度
 out   = clamp(pull, ±assist_max_speed)              # px/帧硬顶
 
-# 粘滞（仅 assist_stick > 0 且准星在目标框内）
+# 让位：玩家自己在朝目标靠近 → 辅助降档；飘走或不动 → 满强度
 player = (pos − pos_prev) − last_injected           # 反推玩家自己的位移
+n_away = 单位向量(准星 − 目标中心)                  # 背离中心方向
+radial = player · n_away                            # >0 离开，<0 靠近
+if radial < 0:
+    closing = −radial / dt                          # px/s
+    t = closing / (closing + 400)                   # 参考尺度 400 px/s
+    scale = 1 − (1 − assist_yield) · t              # 最多降到 assist_yield 倍
+else:
+    scale = 1
+
+# 爬升：有效强度缓慢逼近 scale（人手的渐进修正，不是上来就满力）
+gain += (scale − gain) · (1 − exp(−dt / assist_ramp))
+
+# 粘滞（仅 assist_stick > 0 且准星在目标框内）
 if |player| ≤ 200:                                  # 超阈值视为估计不可信（甩枪 / 丢帧）
-    n       = 单位向量(准星 − 目标中心)              # 背离中心方向
-    outward = player · n                            # >0 = 正在离开中心
-    if outward > 0: out −= assist_stick · outward · n   # 只衰减「离开」分量
+    outward = player · n_away                        # >0 = 正在离开中心
+    if outward > 0: out −= assist_stick · outward · n_away   # 只衰减「离开」分量
 ```
 
 | 参数 | 默认 | 范围 | 作用 |
@@ -164,6 +176,11 @@ if |player| ≤ 200:                                  # 超阈值视为估计不
 | `assist_max_speed` | 3.0 | 0.5~50（px/帧） | 牵引限速 |
 | `assist_rest_radius` | 4.0 | 0~30（px） | 牵引静止半径 |
 | `assist_stick` | 0.0 | 0~1 | 粘滞强度（0 = 关） |
+| `assist_yield` | 0.2 | 0~1 | 让位系数：玩家自己靠近时辅助保留的比例（1 = 不让位） |
+| `assist_ramp` | 0.15 | 0~1（秒） | 辅助爬升时间常数（0 = 立即到位） |
+
+> 让位的趋势只看**玩家自己的位移**（已扣掉辅助自己的注入），不看准星-目标的总距离——
+> 总距离里混着我们自己的牵引，会让辅助把自己判定成"在靠近"而反复降档，产生周期抖动。
 
 粘滞依赖 `move_mouse` 精确按注入量移动光标；驱动不精确时会有轻微漂移，所以默认关闭。
 

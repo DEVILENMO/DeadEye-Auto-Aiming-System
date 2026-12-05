@@ -35,6 +35,7 @@ DEFAULT_DEADZONE = 0.5
 AIM_MODES = ('lock', 'assist')
 ASSIST_MAX_PLAYER_DELTA = 200.0   # 玩家单帧位移超过它就视为估计不可信，本帧不粘滞
 ASSIST_DT_EXPIRE = 0.5            # 与 PID 的过期保护一致
+ASSIST_YIELD_REF_SPEED = 400.0    # 玩家靠近速度的参考尺度（px/s）：越快让位越多
 
 
 def _subtractive_deadband(error: float, deadzone: float) -> float:
@@ -91,6 +92,8 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         cls.register_float('assist_max_speed', 3.0, label='牵引限速(px/帧)', min_value=0.5, max_value=50.0, step=0.5)
         cls.register_float('assist_rest_radius', 4.0, label='牵引静止半径(px)', min_value=0.0, max_value=30.0, step=0.5)
         cls.register_float('assist_stick', 0.0, label='粘滞强度(0=关)', min_value=0.0, max_value=1.0, step=0.05)
+        cls.register_float('assist_yield', 0.2, label='让位系数(玩家靠近时)', min_value=0.0, max_value=1.0, step=0.05)
+        cls.register_float('assist_ramp', 0.15, label='辅助爬升时间(秒)', min_value=0.0, max_value=1.0, step=0.05)
 
     def __init__(
         self,
@@ -125,6 +128,8 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         assist_max_speed: float = 3.0,
         assist_rest_radius: float = 4.0,
         assist_stick: float = 0.0,
+        assist_yield: float = 0.2,
+        assist_ramp: float = 0.15,
     ):
         super().__init__()
         self.view_range_start = self.calculate_view_range_start_pos(view_range)
@@ -172,6 +177,8 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         self.assist_max_speed = float(assist_max_speed)
         self.assist_rest_radius = float(assist_rest_radius)
         self.assist_stick = min(1.0, max(0.0, float(assist_stick)))
+        self.assist_yield = min(1.0, max(0.0, float(assist_yield)))
+        self.assist_ramp = max(0.0, float(assist_ramp))
         # 玩家位移估计用：上一帧准星绝对位置 / 上一帧实际下发的位移 / 上一帧时刻
         self._assist_prev_pos = None
         self._assist_last_injected = (0, 0)
@@ -180,6 +187,9 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         # 辅助等于没有）。累积后按整数下发，平均速度与浮点输出一致。
         self._assist_frac_x = 0.0
         self._assist_frac_y = 0.0
+        # 辅助强度（0~1）：让位与爬升都在这里收敛
+        self._assist_gain = 0.0
+        self._assist_target_id = None
         # 运行期统计：退出时打印，用来判断「没吸附」是没目标 / 出圈 / 没开开关
         self._stats = {'frames': 0, 'aim_on': 0, 'no_target': 0, 'out_of_range': 0, 'moved': 0}
         self.previous_time = None
@@ -343,14 +353,23 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         self._assist_prev_time = None
         self._assist_frac_x = 0.0
         self._assist_frac_y = 0.0
+        self._assist_gain = 0.0
+        self._assist_target_id = None
 
     def calculate_assist_movement(self, target: Target, center_rel, mouse_rel, mouse_abs):
         """
-        辅助吸附控制律：牵引（比例 + 静止带 + 限速）+ 粘滞（只衰减离开中心的玩家位移）。
+        辅助吸附控制律：牵引（比例 + 静止带 + 限速）+ 让位 + 爬升 + 粘滞。
+
+        让位（yield）：玩家自己正在朝目标靠近时，辅助降到 assist_yield 倍，把调整权交回玩家；
+        玩家不动或正在离开时，辅助保持满强度。趋势只看**玩家自己的位移**（已扣掉我们的注入），
+        不看准星-目标总距离——总距离混着我们自己的牵引，会形成自反馈与周期抖动。
+
+        爬升（ramp）：有效强度以 assist_ramp 为时间常数缓慢逼近目标值，模拟人手的渐进修正，
+        而不是一上来就满力拉。
 
         center_rel / mouse_rel 为视口内坐标；mouse_abs 为屏幕绝对坐标（玩家位移估计用）。
-        读 _assist_prev_pos / _assist_last_injected，写 _assist_prev_time 与 last_pid_debug；
-        prev_pos 与 last_injected 由调用方在 move_mouse 之后用 _assist_commit 记账。
+        读 _assist_prev_pos / _assist_last_injected，写 _assist_prev_time / _assist_gain /
+        last_pid_debug；prev_pos 与 last_injected 由调用方在 move_mouse 之后用 _assist_commit 记账。
         """
         now = time.time()
         dt = 0.0
@@ -360,28 +379,54 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
                 self.clear_assist_history()
                 dt = 0.0
 
-        gain = 1.0 - math.exp(-self.assist_pull * dt) if dt > 0.0 else 0.0
+        gain_step = 1.0 - math.exp(-self.assist_pull * dt) if dt > 0.0 else 0.0
         e_raw = (center_rel[0] - mouse_rel[0], center_rel[1] - mouse_rel[1])
         e_shaped = (_subtractive_deadband(e_raw[0], self.assist_rest_radius),
                     _subtractive_deadband(e_raw[1], self.assist_rest_radius))
-        pull = (self._clamp(e_shaped[0] * gain, self.assist_max_speed),
-                self._clamp(e_shaped[1] * gain, self.assist_max_speed))
 
-        stick = (0.0, 0.0)
-        if self.assist_stick > 0.0 and self._assist_prev_pos is not None \
-                and self._inside_box(target, mouse_rel[0], mouse_rel[1]):
+        # 玩家自己的位移（扣掉我们上一帧注入的量）
+        player = None
+        if self._assist_prev_pos is not None:
             px = (mouse_abs[0] - self._assist_prev_pos[0]) - self._assist_last_injected[0]
             py = (mouse_abs[1] - self._assist_prev_pos[1]) - self._assist_last_injected[1]
             if math.hypot(px, py) <= ASSIST_MAX_PLAYER_DELTA:
-                # n 指向背离中心的方向（取本帧准星位置）
-                nx, ny = -e_raw[0], -e_raw[1]
-                norm = math.hypot(nx, ny)
-                if norm > 1e-6:
-                    nx, ny = nx / norm, ny / norm
-                    outward = px * nx + py * ny          # >0 = 玩家正在离开中心
-                    if outward > 0.0:
-                        stick = (-self.assist_stick * outward * nx,
-                                 -self.assist_stick * outward * ny)
+                player = (px, py)
+
+        # n_away：背离目标中心的方向（取本帧准星位置）
+        n_away = None
+        norm = math.hypot(-e_raw[0], -e_raw[1])
+        if norm > 1e-6:
+            n_away = (-e_raw[0] / norm, -e_raw[1] / norm)
+
+        radial = None
+        if player is not None and n_away is not None:
+            radial = player[0] * n_away[0] + player[1] * n_away[1]   # >0 离开，<0 靠近
+
+        # 让位：玩家正在靠近目标 → 辅助降档（越快靠近降得越多）
+        scale = 1.0
+        if radial is not None and radial < 0.0 and dt > 0.0:
+            closing_speed = (-radial) / dt                            # px/s
+            t = closing_speed / (closing_speed + ASSIST_YIELD_REF_SPEED)
+            scale = 1.0 - (1.0 - self.assist_yield) * t
+
+        # 爬升：有效强度缓慢逼近目标值（0 = 不爬升，立即到位）
+        if self.assist_ramp > 0.0:
+            if dt > 0.0:
+                self._assist_gain += (scale - self._assist_gain) * (1.0 - math.exp(-dt / self.assist_ramp))
+            # dt == 0（首帧）：保持当前强度，不跳变 —— 换目标后从 0 由后续帧慢慢爬
+        else:
+            self._assist_gain = scale
+
+        pull = (self._clamp(e_shaped[0] * gain_step * self._assist_gain, self.assist_max_speed),
+                self._clamp(e_shaped[1] * gain_step * self._assist_gain, self.assist_max_speed))
+
+        stick = (0.0, 0.0)
+        if self.assist_stick > 0.0 and player is not None and n_away is not None \
+                and self._inside_box(target, mouse_rel[0], mouse_rel[1]):
+            outward = radial if radial is not None else 0.0     # >0 = 玩家正在离开中心
+            if outward > 0.0:
+                stick = (-self.assist_stick * outward * n_away[0],
+                         -self.assist_stick * outward * n_away[1])
         x_r = pull[0] + stick[0]
         y_r = pull[1] + stick[1]
 
@@ -418,8 +463,14 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
 
         aim_target = self._select_aim_target(target_list, rel_mouse_x, rel_mouse_y)
 
+        if aim_target.index != self._assist_target_id:
+            # 换目标 = 新的辅助会话：强度从 0 重新爬升，避免一上来就满力拉
+            self._assist_target_id = aim_target.index
+            self._assist_gain = 0.0
+
         if not self._within_aim_range(aim_target, rel_mouse_x, rel_mouse_y):
             self._stats['out_of_range'] += 1
+            self._assist_gain = 0.0
             self._assist_commit((mouse_x, mouse_y), (0, 0))
             return 0, 0
 

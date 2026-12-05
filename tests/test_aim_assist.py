@@ -13,10 +13,11 @@ VIEW = (640, 640)
 
 
 def make_assist_module(**overrides):
-    """辅助模式模块：默认关掉限速与静止带，方便断言公式。"""
+    """辅助模式模块：默认关掉限速、静止带与爬升，方便断言公式本身。"""
     params = dict(
         aim_mode='assist',
         assist_pull=6.0, assist_max_speed=50.0, assist_rest_radius=0.0, assist_stick=0.0,
+        assist_yield=0.2, assist_ramp=0.0,
         aim_sensitive=1.0, auto_aim_range_x=10.0, auto_aim_range_y=10.0,
     )
     params.update(overrides)
@@ -363,3 +364,68 @@ def test_runtime_stats_explain_why_nothing_moved(monkeypatch, capsys):
 
     mod.on_exit()
     assert '瞄准统计' in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- 让位 / 爬升
+
+def _pull_with_player_motion(mod, prev_x, now_x):
+    """玩家从 prev_x 动到 now_x（目标中心在 x=200，准星在 now_x），返回本帧牵引。"""
+    target = Target('ball', 0, (180, 180), (220, 220))      # 中心 (200,200)
+    mod._assist_prev_pos = (prev_x, 200)
+    mod._assist_last_injected = (0, 0)
+    mod._assist_prev_time = time.time() - 0.01
+    x_r, _ = mod.calculate_assist_movement(target, (200, 200), (now_x, 200), (now_x, 200))
+    return x_r, mod.last_pid_debug['dt']
+
+
+def test_assist_yields_to_player_closing_in():
+    """玩家自己在往目标靠 → 辅助降档到 assist_yield，把调整权交回玩家。"""
+    mod = make_assist_module(assist_yield=0.2, assist_ramp=0.0)
+    x_r, dt = _pull_with_player_motion(mod, 310, 300)      # 玩家 −10px，靠近中心
+    closing_speed = 10.0 / dt
+    t = closing_speed / (closing_speed + aa.ASSIST_YIELD_REF_SPEED)
+    scale = 1.0 - (1.0 - 0.2) * t
+    assert x_r == pytest.approx(-100.0 * (1 - math.exp(-6.0 * dt)) * scale, rel=1e-6)
+    assert abs(x_r) < 100.0 * (1 - math.exp(-6.0 * dt))     # 确实比满强度弱
+
+
+def test_assist_full_strength_when_player_moving_away():
+    """玩家正在离开目标 → 辅助保持满强度（这就是吸附该起作用的时候）。"""
+    mod = make_assist_module(assist_yield=0.2, assist_ramp=0.0)
+    x_r, dt = _pull_with_player_motion(mod, 290, 300)      # 玩家 +10px，离开中心
+    assert x_r == pytest.approx(-100.0 * (1 - math.exp(-6.0 * dt)), rel=1e-6)
+
+
+def test_assist_full_strength_when_player_still():
+    """玩家不动 → 辅助满强度（吸附把准星轻轻带过去）。"""
+    mod = make_assist_module(assist_yield=0.2, assist_ramp=0.0)
+    x_r, dt = _pull_with_player_motion(mod, 300, 300)
+    assert x_r == pytest.approx(-100.0 * (1 - math.exp(-6.0 * dt)), rel=1e-6)
+
+
+def test_assist_ramp_eases_in_over_time():
+    """辅助强度慢慢涨到位（近似人手），不是一上来就满力。"""
+    mod = make_assist_module(assist_ramp=0.2)
+    x_r, dt = _pull_with_player_motion(mod, 300, 300)
+    full = 100.0 * (1 - math.exp(-6.0 * dt))
+    assert abs(x_r) < full * 0.2                          # 首帧只到很小一部分
+    for _ in range(300):
+        mod._assist_prev_time = time.time() - 0.01
+        mod.calculate_assist_movement(Target('ball', 0, (180, 180), (220, 220)),
+                                      (200, 200), (300, 200), (300, 200))
+    assert mod._assist_gain == pytest.approx(1.0, abs=0.05)
+
+
+def test_assist_gain_resets_on_target_change(monkeypatch):
+    """换目标 = 新的辅助会话：强度重新爬升，不会一上来就满力拉。"""
+    mod = make_assist_module(assist_ramp=0.2)
+    mod.view_range_start = (0, 0)
+    mod._assist_gain = 1.0
+    mod._assist_target_id = 0
+    mod.tracking_target_id = 1
+    t0 = Target('ball', 0, (180, 180), (220, 220))
+    t1 = Target('ball', 1, (300, 300), (340, 340))
+    monkeypatch.setattr(aa.pyautogui, 'position', lambda: (200, 200))
+    mod.auto_aim([t0, t1])
+    assert mod._assist_target_id == 1
+    assert mod._assist_gain < 0.5

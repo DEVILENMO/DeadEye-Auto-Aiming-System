@@ -1501,3 +1501,13 @@ git commit -m 'docs: aim assist adhesion mode (pull + stickiness, 4 params, hot-
 - **无占位符**：每个代码步骤都给了完整代码；没有 "TBD" / "类似 Task N" / "自行处理"。
 - **命名一致**：`calculate_assist_movement` / `_assist_commit` / `clear_assist_history` / `_within_aim_range` / `_inside_box` / `_append_debug_row` / `_auto_aim_assist` / `set_aim_mode` 在各任务间签名一致；`i18n.choice_label` / `i18n.field_visible` / `FIELD_VISIBILITY` / `CHOICE_LABELS` / `params_live_note` 一致。
 - **符号**：`n = 单位向量(准星 − 目标中心)`（背离中心），`outward = player · n > 0` 表示正在离开——与规格 §3.2 修正后一致。
+
+### 后续变更（执行后追加，非原计划内容）
+
+1. **亚像素累积**：浮点牵引在 5~20px 误差下只有 0.02~0.38 px/帧，取整后全丢 → 辅助等于没有。
+   实现改为累进 `_assist_frac_x/_assist_frac_y` 后用 `trunc` 取整下发（平均速度不变）。
+2. **让位 + 爬升**（用户反馈"要像人、够平滑"）：新增 `assist_yield`（玩家自己靠近目标时辅助保留的比例，
+   默认 0.2）与 `assist_ramp`（有效强度时间常数，默认 0.15s）。趋势只看玩家自己的位移
+   （已扣掉辅助注入），不看准星-目标总距离——否则辅助会把自己判定成"在靠近"而反复降档、产生周期抖动。
+3. **运行期统计**：退出时打印「收到帧数 / 瞄准开启 / 无目标 / 目标出圈 / 实际位移」，
+   用于判断"没吸附"到底卡在哪一环。
