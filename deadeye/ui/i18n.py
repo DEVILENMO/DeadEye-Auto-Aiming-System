@@ -272,6 +272,7 @@ FIELD_META: dict[str, dict[str, dict[str, str]]] = {
         'assist_yield': _f('让位系数(玩家靠近时)', 'Yield factor (player closing in)', 'assist'),
         'assist_ramp': _f('辅助爬升时间(秒)', 'Assist ramp-up (s)', 'assist'),
         'debug_log': _f('逐帧调试日志(输出/aim_debug.csv)', 'Per-frame debug log (output/aim_debug.csv)', 'debug'),
+        'debug_video': _f('逐帧调试录像(输出/aim_debug.mp4)', 'Per-frame debug video (output/aim_debug.mp4)', 'debug'),
     },
     'VideoWriterOutput': {
         'output_path': _f('输出视频路径', 'Output video path', 'output'),

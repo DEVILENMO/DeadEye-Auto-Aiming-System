@@ -231,7 +231,8 @@ No system-level CUDA setup needed on Windows: `cuda_env.py` auto-registers CUDA 
 5. 每一段都能选择是否显示在左栏：点段名右侧的眼睛按钮收进左栏，或用左栏「模块」菜单里的勾选随时调回来。隐藏**只影响界面**——流水线照常工作，被隐藏的段照样实例化、照样参与运行。
 6. **抓取区固定在屏幕中心**（默认 320×320），检测器看到的是那一块屏幕上此刻显示的东西：游戏全屏在前才能看到目标；若控制台或本窗口压在上面，看到的就是控制台/界面（启动时会在控制台打印提示）。
 7. 退出时控制台会打印两行诊断：`瞄准开关: 左键按下 N 次 / 抬起 N 次 / 落在界面被拦 N 次 / 常开开关 开|关` 与 `瞄准统计: 收到 N 帧 / 瞄准开启 N 帧 / 无目标 N 帧 / 目标出圈 N 帧 / 实际位移 N 帧`——「没吸附」先看这两行就能定位是没开开关、没目标还是出圈。
-8. 环境安装见 `requirements.txt`（宽松约束）或 `requirements-freeze.txt`（精确复现基准环境：Python 3.12 + torch 2.11 cu130 + TRT 11.4 + onnxruntime-gpu 1.31）。
+8. **逐帧调试录像**（执行段 →「逐帧调试录像」开关）：每一帧连同当时的状态写进 `output/aim_debug.mp4`，**退出程序时落盘**。画面上标着检测框（绿）/ 当前瞄准目标（橙）、准星位置与轨迹、从准星指向目标中心的牵引方向、这一帧实际注入的位移；右侧是状态文本（开关 / 有无目标 / 误差 / 牵引 / 输出 / 增益 / 是否正在吸附），底部是「准星→目标距离」趋势线——**线往下走就是在吸附**。录像按 60fps 播放，流水线跑得更快时是慢放，可以逐帧核对。另有逐帧 CSV（`debug_log` 开关）→ `output/aim_debug.csv`。
+9. 环境安装见 `requirements.txt`（宽松约束）或 `requirements-freeze.txt`（精确复现基准环境：Python 3.12 + torch 2.11 cu130 + TRT 11.4 + onnxruntime-gpu 1.31）。
 
 1. Run `main.py` to open the UI (Qt Widgets, dark / light / follow-system theme, English & Chinese): the left rail lists the five pipeline stages in data-flow order (*Input → Detection → Tracking → Execution → Control*); selecting one shows its module picker and parameters (model path, conf/IoU, device, tracking and control-law settings) on the right. The run bar shows status and FPS, hosts the Auto aim / Auto shoot switches (startup defaults while idle) and Start / Pause / Continue.
 2. Default hotkeys: `P` pause/resume, `O` exit, hold left mouse button to enable auto-aim.
@@ -240,7 +241,8 @@ No system-level CUDA setup needed on Windows: `cuda_env.py` auto-registers CUDA 
 5. Every stage can be shown or hidden in the left rail: click the eye next to the stage name to tuck it away, or tick it back in the rail's *Modules* menu. Hiding **only affects the UI** — the pipeline keeps running, and a hidden stage is still instantiated and still part of the run.
 6. The **capture region is fixed at the screen centre** (320×320 by default): the detector sees whatever is on screen there, so the game has to be in front. If the console or this window covers it, the detector sees the console/UI instead (a hint is printed at startup).
 7. Two diagnostic lines are printed on exit — `瞄准开关: …` and `瞄准统计: …` — which tell you whether the aim was never enabled, had no target, was out of range, or simply never moved.
-8. Install via `requirements.txt` (loose) or `requirements-freeze.txt` (exact reproduction of the benchmark environment).
+8. **Per-frame debug video** (Execution stage → *Per-frame debug video* switch): every frame is written to `output/aim_debug.mp4` together with its state, and the file is finalized **when the program exits**. The picture marks the detected boxes (green) / the current aim target (orange), the crosshair and its trail, the pull direction from crosshair to target centre, and the displacement actually injected that frame; the side panel lists the state (switch / target or not / error / pull / output / gain / attracting or not), and the bottom plots the *crosshair→target distance* over time — **a line going down means it is attracting**. Playback is 60 fps, so a faster pipeline plays back in slow motion for frame-by-frame checking. A per-frame CSV (`debug_log` switch) goes to `output/aim_debug.csv`.
+9. Install via `requirements.txt` (loose) or `requirements-freeze.txt` (exact reproduction of the benchmark environment).
 
 ### 效果演示 / Demonstration
 

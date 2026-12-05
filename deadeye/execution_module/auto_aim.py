@@ -78,6 +78,7 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         cls.register_float('max_integral_output', DEFAULT_I_CLAMP, label='积分输出限幅(px)', min_value=0.0, max_value=500.0, step=1.0)
         cls.register_float('output_smoothing', DEFAULT_SMOOTH, label='输出平滑(0=关)', min_value=0.0, max_value=0.95, step=0.05)
         cls.register_bool('debug_log', False, label='逐帧调试日志(输出/aim_debug.csv)')
+        cls.register_bool('debug_video', False, label='逐帧调试录像(输出/aim_debug.mp4)')
         cls.register_float('deadzone_x', DEFAULT_DEADZONE, label='死区 X(px,下限)', min_value=0.0, max_value=50.0, step=0.1)
         cls.register_float('deadzone_y', DEFAULT_DEADZONE, label='死区 Y(px,下限)', min_value=0.0, max_value=50.0, step=0.1)
         cls.register_float('deadzone_box_ratio', 0.0, label='死区随框比例(默认关)', min_value=0.0, max_value=0.5, step=0.01)
@@ -113,6 +114,7 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         max_integral_output: float = DEFAULT_I_CLAMP,
         output_smoothing: float = DEFAULT_SMOOTH,
         debug_log: bool = False,
+        debug_video: bool = False,
         deadzone_x: float = DEFAULT_DEADZONE,
         deadzone_y: float = DEFAULT_DEADZONE,
         deadzone_box_ratio: float = 0.0,
@@ -157,6 +159,8 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         self._smoothed_x = None
         self._smoothed_y = None
         self.debug_log = bool(debug_log)
+        self.debug_video = bool(debug_video)
+        self._debug_recorder = None
         self._debug_rows: list[list] = []
         self.last_pid_debug: dict = {}
         self.k_p = float(k_p)
@@ -249,6 +253,36 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
             self.auto_aim(target_list)
         if self.enable_auto_shoot and target_list:
             self.auto_shoot(target_list)
+        if self.debug_video:
+            self._record_debug_frame(image, target_list)
+
+    def _record_debug_frame(self, image, target_list: list[Target]) -> None:
+        """把这一帧连同当时的瞄准状态写进调试视频（退出时落盘）。"""
+        if self._debug_recorder is None:
+            try:
+                from deadeye.execution_module.aim_debug_video import AimDebugRecorder
+                self._debug_recorder = AimDebugRecorder(paths.output_path('aim_debug.mp4'))
+            except Exception as e:
+                print(f'调试录像创建失败: {e}')
+                self.debug_video = False
+                return
+        mouse_x, mouse_y = pyautogui.position()
+        try:
+            self._debug_recorder.record(image, target_list, {
+                'aim_on': bool(self.enable_auto_aim),
+                'has_target': bool(target_list),
+                'target_id': self.tracking_target_id,
+                'mode': self.aim_mode,
+                'mouse_rel': (mouse_x - self.view_range_start[0],
+                              mouse_y - self.view_range_start[1]),
+                'dbg': self.last_pid_debug,
+                'gain': self._assist_gain,
+                'frame': self._stats['frames'],
+            })
+        except Exception as e:
+            # 录像失败不该拖垮瞄准：停掉录像，打印原因
+            print(f'调试录像写入失败，已停用: {e}')
+            self.debug_video = False
 
     def set_tracking_target_id(self, to_track_target_id: [int | None]):
         self.tracking_target_id = to_track_target_id
@@ -299,6 +333,15 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         print(f'瞄准统计: 收到 {s["frames"]} 帧 / 瞄准开启 {s["aim_on"]} 帧 / '
               f'无目标 {s["no_target"]} 帧 / 目标出圈 {s["out_of_range"]} 帧 / '
               f'实际位移 {s["moved"]} 帧')
+        if self._debug_recorder is not None:
+            try:
+                video_path = self._debug_recorder.close()
+                if video_path:
+                    print(f'瞄准调试录像: {video_path}'
+                          f'（{self._debug_recorder.frame_count()} 帧 / 60fps 播放）')
+            except Exception as e:
+                print(f'调试录像收尾失败: {e}')
+            self._debug_recorder = None
         if self._debug_rows:
             csv_path = paths.output_path('aim_debug.csv')
             header = ('t,dt_ms,target_id,target_center,mouse,'
