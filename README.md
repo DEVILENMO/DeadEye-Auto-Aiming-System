@@ -167,6 +167,10 @@ if |player| ≤ 200:                                  # 超阈值视为估计不
 
 粘滞依赖 `move_mouse` 精确按注入量移动光标；驱动不精确时会有轻微漂移，所以默认关闭。
 
+> 浮点牵引在 5~20px 误差下只有 0.02~0.38 px/帧，实现上会把**亚像素余数累积**后再按整数下发，
+> 否则取整会让辅助在"已经瞄得比较准"时完全不动。退出时会打印一行运行统计
+> （收到帧数 / 瞄准开启帧数 / 无目标帧数 / 目标出圈帧数 / 实际位移帧数），用于判断"没吸附"的原因。
+
 Adhesion mode adds a gentle pull plus optional stickiness on top of the PID path, with only four
 parameters. The pull closes a fraction of the aim error per frame (dt-normalized, capped in px/frame)
 and never converges to the exact center because of the rest radius; stickiness only damps the
