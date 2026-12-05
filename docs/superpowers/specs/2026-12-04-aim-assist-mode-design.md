@@ -45,11 +45,21 @@
 
 | | 死锁模式 `lock` | 辅助吸附 `assist` |
 |---|---|---|
-| 目标选择 | sticky：锁定 `tracking_target_id` 直到目标消失 | **每帧重选最近目标**（玩家甩到别的目标上，辅助立刻跟过去） |
+| 目标选择 | sticky：锁定 `tracking_target_id` 直到目标消失 | 同左（两种模式共用 `_select_aim_target`） |
 | 生效范围 | 中心距离 > 框宽×`auto_aim_range_x`（Y 同理）→ 不动 | 同一条范围门，语义是**吸附圈** |
 | 控制律 | `calculate_mouse_movement_by_pid`（18 个参数） | `calculate_assist_movement`（4 个参数） |
 | 输出取整 | `int()` 截断（不变） | `round()`（牵引量级小，截断会吃掉 0.5~0.99px 造成不对称） |
 | 自动扳机 | 不变 | 不变（与模式无关） |
+
+### 3.0 目标生命周期（两种模式共用，用户明确要求）
+
+- **一次瞄准期间只跟一个目标**：按下左键 → 锁最近目标；之后无论准星挪到哪、目标是否出圈，
+  都不换目标（出圈只是不干预，目标记忆保留）。
+- **换目标只有两条路**：① 旧目标从目标列表里消失（漏检超上限被追踪层删除）→ 换当前最近目标；
+  ② 玩家**松开鼠标左键**（`enable_auto_aim` 变 False）→ 清目标记忆与控制历史，
+  再按下时重新锁最近目标。
+- 实现位置在 `update_targets`：只要 `enable_auto_aim` 为 False，就把 `tracking_target_id` 清成
+  `None` 并清辅助状态（幂等，每帧都执行也无副作用）。
 
 ### 3.1 牵引（pull）
 
@@ -75,8 +85,8 @@ out   = clamp(pull, ±assist_max_speed)                    # px/帧硬顶
 ```
 player = (pos − pos_prev) − last_injected        # 反推玩家自己的位移（px，本帧）
 if |player| ≤ ASSIST_MAX_PLAYER_DELTA (=200):    # 超阈值=估计不可信（甩枪/丢帧），本帧不粘
-    n       = 单位向量(目标中心 − 准星)           # 中心与准星重合（norm≈0）时跳过
-    outward = player · n                          # >0 表示正在远离中心
+    n       = 单位向量(准星 − 目标中心)           # 背离中心方向，取本帧准星位置；重合（norm≈0）时跳过
+    outward = player · n                          # >0 表示玩家正在离开中心
     if outward > 0:
         out −= assist_stick · outward · n         # 只衰减「离开」分量，往里推不管
 ```
@@ -141,17 +151,24 @@ if |player| ≤ ASSIST_MAX_PLAYER_DELTA (=200):    # 超阈值=估计不可信�
    填同构的 `last_pid_debug`（`p`=牵引、`d`=粘滞、`i`/`ff`=0、`e_raw`/`e_shaped`/`out`/`dt` 照实）。
 10. **新增 `_assist_commit(mouse_abs, injected)`**：记账（`prev_pos` + `last_injected`）。
 11. **新增 `_auto_aim_assist(target_list, mouse_x, mouse_y)`**：
-    每帧重选最近目标 → 直接赋值 `self.tracking_target_id`（**不走 setter**，避免每帧清 PID 历史）
+    用共用的 `_select_aim_target` 选目标（sticky，与死锁一致）
     → 范围门（不通过则不下发鼠标，但仍 `_assist_commit(mouse_abs, (0, 0))` 后返回 `0, 0`）
     → `calculate_assist_movement` → `round(x × aim_sensitive)` → `move_mouse`
     → `_assist_commit(mouse_abs, 实际下发的 int)` → 调试行。
 12. **`auto_aim()`**：`aim_mode == 'assist'` 时分派到 `_auto_aim_assist`；否则**原样**走死锁路径
-    （范围门改调 `_within_aim_range`）。
-13. **`update_targets()`**：`target_list` 为空时，除现有 `set_tracking_target_id(None)` 外，
-    辅助模式额外推进一次记账。
+    （目标选择改调 `_select_aim_target`、范围门改调 `_within_aim_range`，行为不变）。
+13. **`update_targets()`** 改成三分支（`auto_shoot` 仍独立、行为不变）：
+    - `enable_auto_aim` 为 False（松开左键 / 开关关）→ `tracking_target_id` 非 None 就
+      `set_tracking_target_id(None)`，并 `clear_assist_history()`；**不**因此跳过 `auto_shoot`。
+    - 否则 `target_list` 为空 → `set_tracking_target_id(None)`；辅助模式再推进一次记账。
+    - 否则 → `auto_aim(target_list)`。
 14. **新增 `_append_debug_row(...)`**：两种模式共用同一套 CSV 行构造（读 `last_pid_debug`），
     表头不变。
 15. **`on_exit()`**：不变（辅助模式填了同构 debug 字典，CSV 照常写出、不抛 KeyError）。
+16. **新增 `_select_aim_target(target_list, rel_x, rel_y) -> Target`**（两种模式共用）：
+    `tracking_target_id` 非 None 且该目标仍在列表里 → 直接返回它；否则
+    `find_closest_target` 并 `set_tracking_target_id(...)`（换目标时清 PID 历史）。
+    **不**清辅助状态——辅助状态记的是准星轨迹，与目标无关。
 
 ## 6. 界面改动
 
@@ -210,16 +227,19 @@ if |player| ≤ ASSIST_MAX_PLAYER_DELTA (=200):    # 超阈值=估计不可信�
 9. `test_stick_disabled_by_default` — `assist_stick=0` → 输出只含牵引。
 
 目标选择与记账：
-10. `test_assist_reselects_nearest_target_every_frame` — 两目标，第二帧准星靠近另一个 →
-    `tracking_target_id` 切过去（死锁模式不会切）。
-11. `test_assist_out_of_range_no_movement_but_bookkeeping_advances`。
-12. `test_empty_target_list_advances_bookkeeping` — 空帧后不产生虚假 player delta。
+10. `test_assist_keeps_sticky_target_until_it_disappears` — 两目标：准星挪到另一个目标附近**不换**；
+    旧目标从列表消失才换当前最近目标。
+11. `test_release_clears_target_memory_and_next_press_relocks_nearest` — 关掉 `enable_auto_aim`
+    跑一帧 → `tracking_target_id is None` 且辅助状态清空；再打开 → 重新锁最近目标。
+12. `test_lock_mode_release_also_clears_target_memory` — 死锁模式同样在松开时清记忆（钉住共用生命周期）。
+13. `test_assist_out_of_range_no_movement_but_bookkeeping_advances`。
+14. `test_empty_target_list_advances_bookkeeping` — 空帧后不产生虚假 player delta。
 
 模式与调试：
-13. `test_set_aim_mode_resets_both_histories` — 切模式清 PID 与辅助状态；非法值忽略；同值不重置。
-14. `test_assist_fills_debug_dict_and_csv_writes` — `last_pid_debug` 同构，`on_exit()` 写 CSV 不抛。
-15. `test_default_mode_is_lock_and_spec_has_new_fields` — 默认 `lock`；spec 含 5 个新字段。
-16. `test_lock_mode_out_of_range_returns_zero` — 钉住共用的范围门抽取后行为不变。
+15. `test_set_aim_mode_resets_both_histories` — 切模式清 PID 与辅助状态；非法值忽略；同值不重置。
+16. `test_assist_fills_debug_dict_and_csv_writes` — `last_pid_debug` 同构，`on_exit()` 写 CSV 不抛。
+17. `test_default_mode_is_lock_and_spec_has_new_fields` — 默认 `lock`；spec 含 5 个新字段。
+18. `test_lock_mode_out_of_range_returns_zero` — 钉住共用的范围门抽取后行为不变。
 
 ### `tests/test_ui_smoke.py` 增补（不改现有断言）
 
@@ -256,3 +276,6 @@ if |player| ≤ ASSIST_MAX_PLAYER_DELTA (=200):    # 超阈值=估计不可信�
    调小即可；文档写明该参数在两种模式下的语义。
 4. **`aim_sensitive` 共用**：辅助模式同样乘在输出上（默认 1.0，无影响）。
 5. **牵引限速是 px/帧**：与死锁模式同一语言，帧率越高每秒上限越大。
+6. **死锁模式的行为变化（有意为之）**：目标生命周期改成共用后，死锁模式在「松开左键再按下」时
+   也会清目标记忆、重新锁最近目标（原来会续锁旧目标）。这是用户明确要求的「逻辑一样」；
+   若只想改辅助模式，把 `update_targets` 里清记忆那段限定在 `self.aim_mode == 'assist'` 即可。
