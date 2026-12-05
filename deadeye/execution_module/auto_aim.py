@@ -32,6 +32,18 @@ DEFAULT_I_CLAMP = 30.0
 DEFAULT_SMOOTH = 0.6
 DEFAULT_DEADZONE = 0.5
 
+AIM_MODES = ('lock', 'assist')
+ASSIST_MAX_PLAYER_DELTA = 200.0   # 玩家单帧位移超过它就视为估计不可信，本帧不粘滞
+ASSIST_DT_EXPIRE = 0.5            # 与 PID 的过期保护一致
+
+
+def _subtractive_deadband(error: float, deadzone: float) -> float:
+    """削减式死区：sign(e)·max(0, |e| − dz)，边界处连续过零。死锁与辅助共用。"""
+    magnitude = abs(error)
+    if magnitude <= deadzone:
+        return 0.0
+    return math.copysign(magnitude - deadzone, error)
+
 
 class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
     """
@@ -50,6 +62,7 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
 
     @classmethod
     def declare_config(cls) -> None:
+        cls.register_choice('aim_mode', 'lock', label='瞄准模式', choices=['lock', 'assist'])
         cls.register_bool('enable_auto_aim', False, label='启动自动瞄准')
         cls.register_bool('enable_auto_shoot', False, label='启动自动扳机')
         cls.register_float('auto_aim_range_x', 1.5, label='瞄准范围 X', min_value=0.1, max_value=10.0, step=0.1)
@@ -74,6 +87,10 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         cls.register_float('velocity_feedforward_x', 0.0, label='速度前馈 X', min_value=0.0, max_value=2.0, step=0.01)
         cls.register_float('velocity_feedforward_y', 0.0, label='速度前馈 Y', min_value=0.0, max_value=2.0, step=0.01)
         cls.register_float('rebound_strength', DEFAULT_R, label='回弹强度', min_value=0.0, max_value=1.0, step=0.01)
+        cls.register_float('assist_pull', 6.0, label='牵引强度(1/s)', min_value=0.0, max_value=30.0, step=0.5)
+        cls.register_float('assist_max_speed', 3.0, label='牵引限速(px/帧)', min_value=0.5, max_value=50.0, step=0.5)
+        cls.register_float('assist_rest_radius', 4.0, label='牵引静止半径(px)', min_value=0.0, max_value=30.0, step=0.5)
+        cls.register_float('assist_stick', 0.0, label='粘滞强度(0=关)', min_value=0.0, max_value=1.0, step=0.05)
 
     def __init__(
         self,
@@ -103,6 +120,11 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         velocity_feedforward_x: float = 0.0,
         velocity_feedforward_y: float = 0.0,
         rebound_strength: float = DEFAULT_R,
+        aim_mode: str = 'lock',
+        assist_pull: float = 6.0,
+        assist_max_speed: float = 3.0,
+        assist_rest_radius: float = 4.0,
+        assist_stick: float = 0.0,
     ):
         super().__init__()
         self.view_range_start = self.calculate_view_range_start_pos(view_range)
@@ -145,6 +167,15 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         self.velocity_feedforward_x = float(velocity_feedforward_x)
         self.velocity_feedforward_y = float(velocity_feedforward_y)
         self.rebound_strength = float(rebound_strength)
+        self.aim_mode = str(aim_mode) if str(aim_mode) in AIM_MODES else 'lock'
+        self.assist_pull = float(assist_pull)
+        self.assist_max_speed = float(assist_max_speed)
+        self.assist_rest_radius = float(assist_rest_radius)
+        self.assist_stick = min(1.0, max(0.0, float(assist_stick)))
+        # 玩家位移估计用：上一帧准星绝对位置 / 上一帧实际下发的位移 / 上一帧时刻
+        self._assist_prev_pos = None
+        self._assist_last_injected = (0, 0)
+        self._assist_prev_time = None
         self.previous_time = None
         self.x_integral_value = 0
         self.y_integral_value = 0
@@ -182,12 +213,19 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
 
     def update_targets(self, image, target_list: list[Target]) -> None:
         # image 参数在该模块中不使用，保留以满足统一接口
-        if not target_list:
+        if not self.enable_auto_aim:
+            # 松开左键 / 开关关闭：清目标记忆与控制历史，下次按下重新锁最近目标
+            if self.tracking_target_id is not None:
+                self.set_tracking_target_id(None)
+            self.clear_assist_history()
+        elif not target_list:
             self.set_tracking_target_id(None)
-            return
-        if self.enable_auto_aim:
+            if self.aim_mode == 'assist':
+                # 空帧也要推进记账，否则下一帧的玩家位移估计会跨帧累积
+                self._assist_commit(pyautogui.position(), (0, 0))
+        else:
             self.auto_aim(target_list)
-        if self.enable_auto_shoot:
+        if self.enable_auto_shoot and target_list:
             self.auto_shoot(target_list)
 
     def set_tracking_target_id(self, to_track_target_id: [int | None]):
@@ -200,27 +238,18 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         if not len(target_list):
             self.set_tracking_target_id(None)
             return 0, 0
+
+        if self.aim_mode == 'assist':
+            return self._auto_aim_assist(target_list, mouse_x, mouse_y)
+
         rel_mouse_x = mouse_x - self.view_range_start[0]
         rel_mouse_y = mouse_y - self.view_range_start[1]
 
-        aim_target = None
-        if self.tracking_target_id is None:
-            aim_target = self.find_closest_target(target_list, rel_mouse_x, rel_mouse_y)
-            self.set_tracking_target_id(aim_target.index)
-        else:
-            for target in target_list:
-                if target.index == self.tracking_target_id:
-                    aim_target = target
-                    break
-            if aim_target is None:
-                aim_target = self.find_closest_target(target_list, rel_mouse_x, rel_mouse_y)
-                self.set_tracking_target_id(aim_target.index)
+        aim_target = self._select_aim_target(target_list, rel_mouse_x, rel_mouse_y)
 
         width = aim_target.right_bottom[0] - aim_target.left_top[0]
         height = aim_target.right_bottom[1] - aim_target.left_top[1]
-        distance_x = abs((aim_target.left_top[0] + aim_target.right_bottom[0]) / 2 - rel_mouse_x)
-        distance_y = abs((aim_target.left_top[1] + aim_target.right_bottom[1]) / 2 - rel_mouse_y)
-        if distance_x > width * self.auto_aim_range_x or distance_y > height * self.auto_aim_range_y:
+        if not self._within_aim_range(aim_target, rel_mouse_x, rel_mouse_y):
             return 0, 0
         position_fixed = (round((aim_target.left_top[0] + aim_target.right_bottom[0]) * 0.5),
                           round((aim_target.left_top[1] + aim_target.right_bottom[1]) * 0.5))
@@ -236,19 +265,8 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
 
         self.mouse_controller.move_mouse(x_r, y_r)
         if self.debug_log:
-            dbg = self.last_pid_debug
-            self._debug_rows.append([
-                f'{time.time():.4f}', f'{dbg["dt"]*1000:.2f}',
-                str(aim_target.index),
-                f'{position_fixed[0]},{position_fixed[1]}', f'{rel_mouse_x},{rel_mouse_y}',
-                f'{dbg["e_raw"][0]:.1f},{dbg["e_raw"][1]:.1f}',
-                f'{dbg["e_shaped"][0]:.1f},{dbg["e_shaped"][1]:.1f}',
-                f'{dbg["p"][0]:.1f},{dbg["p"][1]:.1f}',
-                f'{dbg["i"][0]:.1f},{dbg["i"][1]:.1f}',
-                f'{dbg["d"][0]:.1f},{dbg["d"][1]:.1f}',
-                f'{dbg["ff"][0]:.1f},{dbg["ff"][1]:.1f}',
-                f'{x_r:.1f},{y_r:.1f}',
-            ])
+            self._append_debug_row(aim_target.index, position_fixed,
+                                   (rel_mouse_x, rel_mouse_y), (x_r, y_r))
         return x_r, y_r
 
     def on_exit(self):
@@ -294,6 +312,143 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         self._smoothed_x = None
         self._smoothed_y = None
 
+    def set_aim_mode(self, mode: str) -> None:
+        """热切瞄准模式：非法值忽略，同值不重置，否则清两套控制历史。"""
+        mode = str(mode)
+        if mode not in AIM_MODES or mode == self.aim_mode:
+            return
+        self.aim_mode = mode
+        self.clear_pid_history()
+        self.clear_assist_history()
+
+    def clear_assist_history(self) -> None:
+        self._assist_prev_pos = None
+        self._assist_last_injected = (0, 0)
+        self._assist_prev_time = None
+
+    def calculate_assist_movement(self, target: Target, center_rel, mouse_rel, mouse_abs):
+        """
+        辅助吸附控制律：牵引（比例 + 静止带 + 限速）+ 粘滞（只衰减离开中心的玩家位移）。
+
+        center_rel / mouse_rel 为视口内坐标；mouse_abs 为屏幕绝对坐标（玩家位移估计用）。
+        读 _assist_prev_pos / _assist_last_injected，写 _assist_prev_time 与 last_pid_debug；
+        prev_pos 与 last_injected 由调用方在 move_mouse 之后用 _assist_commit 记账。
+        """
+        now = time.time()
+        dt = 0.0
+        if self._assist_prev_time is not None:
+            dt = now - self._assist_prev_time
+            if dt > ASSIST_DT_EXPIRE:
+                self.clear_assist_history()
+                dt = 0.0
+
+        gain = 1.0 - math.exp(-self.assist_pull * dt) if dt > 0.0 else 0.0
+        e_raw = (center_rel[0] - mouse_rel[0], center_rel[1] - mouse_rel[1])
+        e_shaped = (_subtractive_deadband(e_raw[0], self.assist_rest_radius),
+                    _subtractive_deadband(e_raw[1], self.assist_rest_radius))
+        pull = (self._clamp(e_shaped[0] * gain, self.assist_max_speed),
+                self._clamp(e_shaped[1] * gain, self.assist_max_speed))
+
+        stick = (0.0, 0.0)
+        if self.assist_stick > 0.0 and self._assist_prev_pos is not None \
+                and self._inside_box(target, mouse_rel[0], mouse_rel[1]):
+            px = (mouse_abs[0] - self._assist_prev_pos[0]) - self._assist_last_injected[0]
+            py = (mouse_abs[1] - self._assist_prev_pos[1]) - self._assist_last_injected[1]
+            if math.hypot(px, py) <= ASSIST_MAX_PLAYER_DELTA:
+                # n 指向背离中心的方向（取本帧准星位置）
+                nx, ny = -e_raw[0], -e_raw[1]
+                norm = math.hypot(nx, ny)
+                if norm > 1e-6:
+                    nx, ny = nx / norm, ny / norm
+                    outward = px * nx + py * ny          # >0 = 玩家正在离开中心
+                    if outward > 0.0:
+                        stick = (-self.assist_stick * outward * nx,
+                                 -self.assist_stick * outward * ny)
+        x_r = pull[0] + stick[0]
+        y_r = pull[1] + stick[1]
+
+        self._assist_prev_time = now
+        self.last_pid_debug = {
+            'e_raw': e_raw, 'e_shaped': e_shaped,
+            'p': pull, 'i': (0.0, 0.0), 'd': stick, 'ff': (0.0, 0.0),
+            'out': (x_r, y_r), 'dt': dt,
+        }
+        return x_r, y_r
+
+    def _assist_commit(self, mouse_abs, injected) -> None:
+        """记账：必须每帧调用（含空目标帧与范围外帧），否则玩家位移估计会跨帧累积。"""
+        self._assist_prev_pos = (int(mouse_abs[0]), int(mouse_abs[1]))
+        self._assist_last_injected = (int(injected[0]), int(injected[1]))
+
+    def _select_aim_target(self, target_list: list[Target], rel_x: float, rel_y: float) -> Target:
+        """
+        选目标（两种模式共用）：sticky —— 一次瞄准期间只跟一个目标，直到它从列表里消失才换；
+        目标记忆在松开左键时由 update_targets 清除，再按下时重新锁最近目标。
+        """
+        if self.tracking_target_id is not None:
+            for target in target_list:
+                if target.index == self.tracking_target_id:
+                    return target
+        aim_target = self.find_closest_target(target_list, rel_x, rel_y)
+        self.set_tracking_target_id(aim_target.index)   # 换目标时清 PID 历史；不清辅助状态
+        return aim_target
+
+    def _auto_aim_assist(self, target_list: list[Target], mouse_x: int, mouse_y: int) -> tuple[int, int]:
+        """辅助吸附模式：sticky 选目标 → 范围门 → 牵引 + 粘滞 → 下发位移。"""
+        rel_mouse_x = mouse_x - self.view_range_start[0]
+        rel_mouse_y = mouse_y - self.view_range_start[1]
+
+        aim_target = self._select_aim_target(target_list, rel_mouse_x, rel_mouse_y)
+
+        if not self._within_aim_range(aim_target, rel_mouse_x, rel_mouse_y):
+            self._assist_commit((mouse_x, mouse_y), (0, 0))
+            return 0, 0
+
+        position_fixed = (round((aim_target.left_top[0] + aim_target.right_bottom[0]) * 0.5),
+                          round((aim_target.left_top[1] + aim_target.right_bottom[1]) * 0.5))
+        x_r, y_r = self.calculate_assist_movement(
+            aim_target, position_fixed, (rel_mouse_x, rel_mouse_y), (mouse_x, mouse_y))
+        x_r = round(x_r * self.aim_sensitive)
+        y_r = round(y_r * self.aim_sensitive)
+
+        self.mouse_controller.move_mouse(x_r, y_r)
+        self._assist_commit((mouse_x, mouse_y), (x_r, y_r))
+        if self.debug_log:
+            self._append_debug_row(aim_target.index, position_fixed,
+                                   (rel_mouse_x, rel_mouse_y), (x_r, y_r))
+        return x_r, y_r
+
+    def _append_debug_row(self, target_index, position_fixed, rel_mouse, out) -> None:
+        """逐帧调试行（两种模式共用，CSV 表头不变）。"""
+        dbg = self.last_pid_debug
+        self._debug_rows.append([
+            f'{time.time():.4f}', f'{dbg["dt"]*1000:.2f}',
+            str(target_index),
+            f'{position_fixed[0]},{position_fixed[1]}', f'{rel_mouse[0]},{rel_mouse[1]}',
+            f'{dbg["e_raw"][0]:.1f},{dbg["e_raw"][1]:.1f}',
+            f'{dbg["e_shaped"][0]:.1f},{dbg["e_shaped"][1]:.1f}',
+            f'{dbg["p"][0]:.1f},{dbg["p"][1]:.1f}',
+            f'{dbg["i"][0]:.1f},{dbg["i"][1]:.1f}',
+            f'{dbg["d"][0]:.1f},{dbg["d"][1]:.1f}',
+            f'{dbg["ff"][0]:.1f},{dbg["ff"][1]:.1f}',
+            f'{out[0]:.1f},{out[1]:.1f}',
+        ])
+
+    def _within_aim_range(self, target: Target, rel_x: float, rel_y: float) -> bool:
+        """范围门：目标中心到准星的距离超过 框尺寸×瞄准范围 就不干预（两种模式共用）。"""
+        width = target.right_bottom[0] - target.left_top[0]
+        height = target.right_bottom[1] - target.left_top[1]
+        distance_x = abs((target.left_top[0] + target.right_bottom[0]) / 2 - rel_x)
+        distance_y = abs((target.left_top[1] + target.right_bottom[1]) / 2 - rel_y)
+        return not (distance_x > width * self.auto_aim_range_x
+                    or distance_y > height * self.auto_aim_range_y)
+
+    @staticmethod
+    def _inside_box(target: Target, rel_x: float, rel_y: float) -> bool:
+        """准星是否压在目标框内（粘滞只在框内生效）。"""
+        return (target.left_top[0] <= rel_x <= target.right_bottom[0]
+                and target.left_top[1] <= rel_y <= target.right_bottom[1])
+
     def _shape_error(self, error: float, deadzone: float) -> float:
         """
         误差整形：削减式死区（|e|−dz，边界处连续过零，避免硬边界极限环）
@@ -307,9 +462,9 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         magnitude = abs(error)
         if magnitude <= deadzone:
             return 0.0
-        reduced = magnitude - deadzone
         if self.shaping != 'atan':
-            return math.copysign(reduced, error)
+            return _subtractive_deadband(error, deadzone)
+        reduced = magnitude - deadzone
         b = 2.0 * self.atan_ceiling / math.pi
         a = self.atan_slope * math.pi / (4.0 * self.atan_ceiling)
         return math.copysign(b * math.atan(a * 2.0 * reduced), error)
