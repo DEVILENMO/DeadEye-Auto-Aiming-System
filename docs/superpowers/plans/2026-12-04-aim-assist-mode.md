@@ -324,7 +324,7 @@ def test_assist_pull_matches_formula():
     mod = make_assist_module(assist_pull=6.0, assist_rest_radius=0.0, assist_max_speed=50.0)
     target = Target('ball', 0, (180, 180), (220, 220))      # 中心 (200,200)
     mod._assist_prev_time = time.time() - 0.01
-    x_r, y_r = mod.calculate_assist_movement(target, (200, 200), (100, 100), (100, 100))
+    x_r, y_r = mod.calculate_assist_movement(target, (200, 200), (100, 200), (100, 200))
     dt = mod.last_pid_debug['dt']
     assert dt > 0
     assert x_r == pytest.approx(100 * (1 - math.exp(-6.0 * dt)))
@@ -1078,7 +1078,7 @@ def test_mode_switch_hides_irrelevant_params_without_losing_values(window):
     form.set_value('aim_mode', 'lock', emit=True)
     assert not form._rows['k_p'].isHidden()
     assert form.values()['k_p'] == 0.5
-    assert form.modified_count() == 2                     # aim_mode + k_p
+    assert form.modified_count() == 1                     # 只剩 k_p
     form.reset_all()
 
 
@@ -1163,8 +1163,11 @@ class ChoiceRow(ParamRow):
 
     def _visible_fields(self) -> list[ConfigField]:
         class_name = self._cls.__name__ if self._cls is not None else ''
-        return [f for f in self._all_fields()
-                if i18n.field_visible(class_name, f.key, self._values)]
+        fields = self._all_fields()
+        # 依赖字段（如 aim_mode）可能还没被改过，用默认值兜底再判断
+        values = {f.key: f.default for f in fields}
+        values.update(self._values)
+        return [f for f in fields if i18n.field_visible(class_name, f.key, values)]
 
     def _make_row(self, field: ConfigField, class_name: str) -> ParamRow:
         row_cls = _ROW_TYPES.get(field.field_type, TextRow)
