@@ -176,6 +176,12 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         self._assist_prev_pos = None
         self._assist_last_injected = (0, 0)
         self._assist_prev_time = None
+        # 亚像素余数：牵引量常远小于 1px，直接取整会全部丢失（误差 <25px 时输出恒为 0，
+        # 辅助等于没有）。累积后按整数下发，平均速度与浮点输出一致。
+        self._assist_frac_x = 0.0
+        self._assist_frac_y = 0.0
+        # 运行期统计：退出时打印，用来判断「没吸附」是没目标 / 出圈 / 没开开关
+        self._stats = {'frames': 0, 'aim_on': 0, 'no_target': 0, 'out_of_range': 0, 'moved': 0}
         self.previous_time = None
         self.x_integral_value = 0
         self.y_integral_value = 0
@@ -213,17 +219,20 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
 
     def update_targets(self, image, target_list: list[Target]) -> None:
         # image 参数在该模块中不使用，保留以满足统一接口
+        self._stats['frames'] += 1
         if not self.enable_auto_aim:
             # 松开左键 / 开关关闭：清目标记忆与控制历史，下次按下重新锁最近目标
             if self.tracking_target_id is not None:
                 self.set_tracking_target_id(None)
             self.clear_assist_history()
         elif not target_list:
+            self._stats['no_target'] += 1
             self.set_tracking_target_id(None)
             if self.aim_mode == 'assist':
                 # 空帧也要推进记账，否则下一帧的玩家位移估计会跨帧累积
                 self._assist_commit(pyautogui.position(), (0, 0))
         else:
+            self._stats['aim_on'] += 1
             self.auto_aim(target_list)
         if self.enable_auto_shoot and target_list:
             self.auto_shoot(target_list)
@@ -250,6 +259,7 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         width = aim_target.right_bottom[0] - aim_target.left_top[0]
         height = aim_target.right_bottom[1] - aim_target.left_top[1]
         if not self._within_aim_range(aim_target, rel_mouse_x, rel_mouse_y):
+            self._stats['out_of_range'] += 1
             return 0, 0
         position_fixed = (round((aim_target.left_top[0] + aim_target.right_bottom[0]) * 0.5),
                           round((aim_target.left_top[1] + aim_target.right_bottom[1]) * 0.5))
@@ -264,12 +274,18 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         y_r = int(y_r * self.aim_sensitive)
 
         self.mouse_controller.move_mouse(x_r, y_r)
+        if x_r or y_r:
+            self._stats['moved'] += 1
         if self.debug_log:
             self._append_debug_row(aim_target.index, position_fixed,
                                    (rel_mouse_x, rel_mouse_y), (x_r, y_r))
         return x_r, y_r
 
     def on_exit(self):
+        s = self._stats
+        print(f'瞄准统计: 收到 {s["frames"]} 帧 / 瞄准开启 {s["aim_on"]} 帧 / '
+              f'无目标 {s["no_target"]} 帧 / 目标出圈 {s["out_of_range"]} 帧 / '
+              f'实际位移 {s["moved"]} 帧')
         if self._debug_rows:
             csv_path = paths.output_path('aim_debug.csv')
             header = ('t,dt_ms,target_id,target_center,mouse,'
@@ -325,6 +341,8 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         self._assist_prev_pos = None
         self._assist_last_injected = (0, 0)
         self._assist_prev_time = None
+        self._assist_frac_x = 0.0
+        self._assist_frac_y = 0.0
 
     def calculate_assist_movement(self, target: Target, center_rel, mouse_rel, mouse_abs):
         """
@@ -401,6 +419,7 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
         aim_target = self._select_aim_target(target_list, rel_mouse_x, rel_mouse_y)
 
         if not self._within_aim_range(aim_target, rel_mouse_x, rel_mouse_y):
+            self._stats['out_of_range'] += 1
             self._assist_commit((mouse_x, mouse_y), (0, 0))
             return 0, 0
 
@@ -408,15 +427,25 @@ class DeadEyeAutoAimingModule(ExecutionModule, ConfigurableMixin):
                           round((aim_target.left_top[1] + aim_target.right_bottom[1]) * 0.5))
         x_r, y_r = self.calculate_assist_movement(
             aim_target, position_fixed, (rel_mouse_x, rel_mouse_y), (mouse_x, mouse_y))
-        x_r = round(x_r * self.aim_sensitive)
-        y_r = round(y_r * self.aim_sensitive)
+        x_r *= self.aim_sensitive
+        y_r *= self.aim_sensitive
 
-        self.mouse_controller.move_mouse(x_r, y_r)
-        self._assist_commit((mouse_x, mouse_y), (x_r, y_r))
+        # 亚像素累积：浮点牵引常小于 1px，取整会全丢；余数攒起来按整数下发
+        self._assist_frac_x += x_r
+        self._assist_frac_y += y_r
+        x_out = int(math.trunc(self._assist_frac_x))
+        y_out = int(math.trunc(self._assist_frac_y))
+        self._assist_frac_x -= x_out
+        self._assist_frac_y -= y_out
+
+        self.mouse_controller.move_mouse(x_out, y_out)
+        self._assist_commit((mouse_x, mouse_y), (x_out, y_out))
+        if x_out or y_out:
+            self._stats['moved'] += 1
         if self.debug_log:
             self._append_debug_row(aim_target.index, position_fixed,
-                                   (rel_mouse_x, rel_mouse_y), (x_r, y_r))
-        return x_r, y_r
+                                   (rel_mouse_x, rel_mouse_y), (x_out, y_out))
+        return x_out, y_out
 
     def _append_debug_row(self, target_index, position_fixed, rel_mouse, out) -> None:
         """逐帧调试行（两种模式共用，CSV 表头不变）。"""

@@ -311,3 +311,55 @@ def test_assist_fills_debug_dict_and_csv_writes(monkeypatch, tmp_path):
     monkeypatch.setattr(aa.paths, 'output_path', lambda name: str(tmp_path / name))
     mod.on_exit()
     assert (tmp_path / 'aim_debug.csv').is_file()
+
+
+# ---------------------------------------------------------------- 亚像素累积与运行期统计
+
+def test_assist_subpixel_pull_accumulates_into_whole_pixels(monkeypatch):
+    """误差很小时浮点牵引 < 1px：必须累积余数，否则取整后恒为 0，辅助等于没有。"""
+    mod = make_assist_module(assist_pull=6.0, assist_rest_radius=0.0, assist_max_speed=50.0)
+    mod.view_range_start = (0, 0)
+    target = Target('ball', 0, (280, 280), (320, 320))       # 中心 (300,300)
+    monkeypatch.setattr(aa.pyautogui, 'position', lambda: (295, 300))   # 误差 5px
+    sent = []
+    mod.mouse_controller.move_mouse = lambda x, y: sent.append((x, y))
+
+    for _ in range(60):
+        mod._assist_prev_time = time.time() - 0.004
+        mod.auto_aim([target])
+
+    total = sum(x for x, _ in sent)
+    assert total > 0, '60 帧内必须真的动过（否则辅助等于没有）'
+    assert all(x in (0, 1) for x, _ in sent), '单帧位移只能是 0/1px'
+    # 平均速度与浮点输出量级一致：5px 误差 × 2.4%/帧 × 60 帧 ≈ 7px
+    assert 3 <= total <= 10
+
+
+def test_subpixel_accumulator_resets_on_release(monkeypatch):
+    mod = make_assist_module()
+    mod._assist_frac_x = 0.8
+    mod._assist_frac_y = -0.8
+    mod.enable_auto_aim = False
+    mod.update_targets(None, [])
+    assert mod._assist_frac_x == 0.0 and mod._assist_frac_y == 0.0
+
+
+def test_runtime_stats_explain_why_nothing_moved(monkeypatch, capsys):
+    """退出时打印的统计要能区分：开关没开 / 没目标 / 出圈 / 真的动了。"""
+    mod = make_assist_module()
+    mod.view_range_start = (0, 0)
+    target = Target('ball', 0, (180, 180), (220, 220))
+    monkeypatch.setattr(aa.pyautogui, 'position', lambda: (200, 200))
+
+    mod.enable_auto_aim = False
+    mod.update_targets(None, [target])          # 开关没开
+    mod.enable_auto_aim = True
+    mod.update_targets(None, [])                # 没有目标
+    mod.update_targets(None, [target])           # 有目标
+
+    assert mod._stats['frames'] == 3
+    assert mod._stats['aim_on'] == 1
+    assert mod._stats['no_target'] == 1
+
+    mod.on_exit()
+    assert '瞄准统计' in capsys.readouterr().out
