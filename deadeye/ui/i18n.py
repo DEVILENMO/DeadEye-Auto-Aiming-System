@@ -206,6 +206,7 @@ FIELD_META: dict[str, dict[str, dict[str, str]]] = {
         'max_missed_frames': _f('漏检保留帧数', 'Missed-frame retention', 'tracking'),
         'min_hits_to_confirm': _f('确认命中帧数', 'Min hits to confirm', 'tracking'),
         'inference_fps_limit': _f('AI帧率上限(0=不限)', 'AI FPS limit (0=off)', 'tracking'),
+        'aim_idle_fps': _f('空闲检测帧率(无按键时)', 'Idle detect FPS (no input)', 'tracking'),
         'verbose': _f('逐帧检测调试打印', 'Per-frame detect debug print', 'debug'),
     },
     'SimpleScreenShotCamera': {

@@ -14,6 +14,21 @@ from deadeye.base.configurable import ConfigurableMixin
 from deadeye.base.modules import BaseCamera, DetectModule, ExecutionModule
 from deadeye.core.target_tracker import TargetTracker
 
+try:
+    import ctypes
+    _user32 = ctypes.windll.user32
+
+    def _mouse_buttons_down() -> tuple[bool, bool]:
+        """(左键按住, 右键按住)：检测分档用；取不到时保守返回全速。"""
+        try:
+            return (bool(_user32.GetAsyncKeyState(0x01) & 0x8000),
+                    bool(_user32.GetAsyncKeyState(0x02) & 0x8000))
+        except Exception:
+            return True, True
+except Exception:  # 非 Windows：恒为全速档
+    def _mouse_buttons_down() -> tuple[bool, bool]:
+        return True, True
+
 
 class DeadEyeCore(ConfigurableMixin):
     @classmethod
@@ -22,6 +37,7 @@ class DeadEyeCore(ConfigurableMixin):
         cls.register_int('max_missed_frames', 5, label='漏检保留帧数', min_value=0, max_value=60, step=1)
         cls.register_int('min_hits_to_confirm', 1, label='确认命中帧数', min_value=1, max_value=10, step=1)
         cls.register_int('inference_fps_limit', 120, label='AI帧率上限(0=不限)', min_value=0, max_value=600, step=10)
+        cls.register_float('aim_idle_fps', 5.0, label='空闲检测帧率(无按键时)', min_value=0.0, max_value=60.0, step=1.0)
         cls.register_bool('verbose', False, label='逐帧检测调试打印')
 
     def __init__(
@@ -35,6 +51,7 @@ class DeadEyeCore(ConfigurableMixin):
         max_missed_frames: int = 5,
         min_hits_to_confirm: int = 1,
         inference_fps_limit: int = 120,
+        aim_idle_fps: float = 5.0,
         verbose: bool = False,
     ):
         print('Initing DeadEye core system...')
@@ -50,6 +67,12 @@ class DeadEyeCore(ConfigurableMixin):
         self.inference_fps_limit = max(0, int(inference_fps_limit))
         self._min_infer_interval = (1.0 / self.inference_fps_limit) if self.inference_fps_limit > 0 else 0.0
         self._last_infer_t = 0.0
+
+        # 空闲分档：无左/右键时检测降到低速（帧率 0 = 关闭分档恒全速）。
+        # 按住左键（开火）或右键（ADS 预瞄）立即回全速——按下瞬间手里已有
+        # 最近一次低速档的观测，速度估计连续，无启动延迟。
+        self.aim_idle_fps = max(0.0, float(aim_idle_fps))
+        self._min_idle_interval = (1.0 / self.aim_idle_fps) if self.aim_idle_fps > 0 else 0.0
 
         self.tracker = tracker or TargetTracker(
             match_iou_threshold=match_iou_threshold,
@@ -145,6 +168,14 @@ class DeadEyeCore(ConfigurableMixin):
                 self._last_frame_for_output = image.copy()
             else:
                 self._last_frame_for_output = None
+
+            # 空闲分档：无左/右键且距上次检测不足空闲间隔 → 跳过本帧推理
+            # （帧已消费，相机继续推流；执行线程本 tick 不推进，无瞄准时无副作用）
+            if self._min_idle_interval > 0:
+                lmb, rmb = _mouse_buttons_down()
+                if not (lmb or rmb) and \
+                        time.perf_counter() - self._last_infer_t < self._min_idle_interval:
+                    continue
 
             # 帧率限速：距上次推理不足一个间隔时 sleep 剩余时间（相机线程
             # 此时阻塞在 update_image 上，采集被一并节流，GPU 得到空闲窗口）
