@@ -90,6 +90,70 @@ class MouseControlModule:
     def move_mouse(self, x: int, y: int):
         raise NotImplementedError('Subclass must implement this method.')
 
+    # ------------------------------------------------ 同刻合并输出
+    #
+    # 多个输出源（瞄准环 / 压枪回放线程 / 自动扳机……）各自按自己的节奏调
+    # move_mouse；开启合并后，同一时间窗（默认 1ms）内到达的所有相对位移
+    # 会被累加成**一次**底层调用下发——输出源的节奏彼此完全解耦，
+    # 底层驱动/系统输入栈每窗口只收到一条合并指令。
+
+    def enable_output_merging(self, window_ms: float = 1.0) -> None:
+        """开启同刻合并输出（幂等）。window_ms 为合并窗口，默认 1ms。"""
+        if getattr(self, '_merge_on', False):
+            return
+        import threading
+        self._merge_on = True
+        self._merge_lock = threading.Lock()
+        self._merge_acc_x = 0
+        self._merge_acc_y = 0
+        self._merge_wake = threading.Event()
+        self._merge_window_s = max(0.0005, float(window_ms) / 1000.0)
+        self._merge_stop = threading.Event()
+        # 实例级拦截：move_mouse 变成累积入口，原实现作为底层发射器
+        self._merge_emit = self.move_mouse
+        self.move_mouse = self._merged_move_mouse
+        self._merge_thread = threading.Thread(
+            target=self._merge_loop, name='mouse-output-merge', daemon=True)
+        self._merge_thread.start()
+
+    def disable_output_merging(self) -> None:
+        """关闭合并（排空并还原直发）。"""
+        if not getattr(self, '_merge_on', False):
+            return
+        self._merge_stop.set()
+        self._merge_wake.set()
+        if getattr(self, '_merge_thread', None) is not None:
+            self._merge_thread.join(timeout=1.0)
+        self._flush_merge()
+        self.move_mouse = self._merge_emit
+        self._merge_on = False
+
+    def _merged_move_mouse(self, x: int, y: int) -> None:
+        if not x and not y:
+            return
+        with self._merge_lock:
+            self._merge_acc_x += int(x)
+            self._merge_acc_y += int(y)
+        self._merge_wake.set()
+
+    def _merge_loop(self) -> None:
+        import time as _time
+        while not self._merge_stop.is_set():
+            self._merge_wake.wait(self._merge_window_s)
+            self._merge_wake.clear()
+            self._flush_merge()
+
+    def _flush_merge(self) -> None:
+        with self._merge_lock:
+            dx, dy = self._merge_acc_x, self._merge_acc_y
+            self._merge_acc_x = 0
+            self._merge_acc_y = 0
+        if dx or dy:
+            try:
+                self._merge_emit(dx, dy)
+            except Exception:
+                pass
+
 
 class BaseCamera:
     def get_image(self):
