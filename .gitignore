@@ -54,6 +54,10 @@ config/
 # 本机大体积素材（超过 GitHub 单文件 100MB 上限），不入库
 res/videos/aimlab_test_2.mp4
 
+# 压枪识别模板（训练场截图产物，私有，不入库）
+res/recoil_templates/
+res/recoil_status_templates/
+
 # 私有线同步脚本与说明（只属于私有仓库，公开线不跟踪）
 tools/sync_private.py
 PRIVATE.md

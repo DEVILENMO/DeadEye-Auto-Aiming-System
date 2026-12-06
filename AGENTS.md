@@ -19,6 +19,7 @@
    - `deadeye/execution_module/apex_recoil.py`（APEX 压枪引擎：弹道回放 / 武器栏识别 / 切枪状态机）
    - `tools/recoil_capture_template.py`（武器识别模板截取工具）
    - `config/recoil_weapons.json` + `config/trajectories/`（压枪武器名册与弹道数据）
+   - `res/recoil_templates/` + `res/recoil_status_templates/`（武器识别/状态判别模板图）
    - `tests/test_apex_recoil.py`（压枪测试）
 3. **内核虚拟鼠标驱动及装配**（含 .sys/.inf/.cat 驱动安装包）：
    - `deadeye/execution_module/mouse_control/` 整目录
