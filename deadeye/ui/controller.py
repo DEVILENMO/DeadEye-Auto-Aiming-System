@@ -449,8 +449,16 @@ class Controller(QObject):
 
             stage = 'exec'
             self.bridge.progress.emit(stage, i18n.t(self.lang, 'progress_exec', name=exec_cls.__name__))
+            exec_raw = dict(self._raw_config(exec_cls))
+            # 压枪段独立启用时，执行模块不再自起压枪引擎（避免双引擎双 OCR 双补偿）
+            recoil_active = self.panel.class_maps.get('recoil', {}).get(
+                self.panel.selected_module('recoil')) is not None
+            if recoil_active and exec_cls.__name__ == 'AdvancedAutoAimingModule':
+                if exec_raw.get('recoil_enable', True):
+                    exec_raw['recoil_enable'] = False
+                    print('压枪: 检测到「压枪」段独立启用，执行模块的内置压枪已关闭（单引擎）')
             exec_module = self._instantiate_execution_module(
-                exec_cls, view_range, self._raw_config(exec_cls), control_module
+                exec_cls, view_range, exec_raw, control_module
             )
 
             # 压枪段：独立模块（不在 DeadEyeCore 的执行列表里，回放线程自驱）

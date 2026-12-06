@@ -139,8 +139,14 @@ class MouseControlModule:
     def _merge_loop(self) -> None:
         import time as _time
         while not self._merge_stop.is_set():
-            self._merge_wake.wait(self._merge_window_s)
+            # 事件驱动：有位移进来（set）立刻醒，再等一个合并窗收同刻到达的位移；
+            # 没位移就长睡（50ms 定期兜底排空），不做 1kHz 空转轮询
+            self._merge_wake.wait(0.05)
+            if self._merge_stop.is_set():
+                break
             self._merge_wake.clear()
+            if self._merge_window_s > 0:
+                _time.sleep(self._merge_window_s)
             self._flush_merge()
 
     def _flush_merge(self) -> None:
