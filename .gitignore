@@ -29,16 +29,22 @@ deadeye/execution_module/mouse_control_wiring.py
 # 高级自动瞄准模块（本地私用，不随仓库分发）
 #   deadeye/execution_module/advanced_auto_aim.py 本机那套更完整的自动瞄准控制律
 #   deadeye/execution_module/aim_debug_video.py   它的逐帧调试录像写出
+#   deadeye/execution_module/apex_recoil.py       APEX 压枪引擎（弹道回放/武器识别/输出合并）
 #   deadeye/ui/i18n_local.py                       它在界面上的显示名与字段元数据
 #   tests/test_aim_*.py                            它的测试
+#   tests/test_apex_recoil.py                      压枪引擎的测试
+#   tools/recoil_capture_template.py               武器识别模板截取工具
 #   docs/superpowers/**/2026-12-04-aim-assist-*    它的设计文档
 # 公开仓库里对应的是 deadeye/execution_module/simple_pid_aim.py（最基础的 PID 示例）
 deadeye/execution_module/advanced_auto_aim.py
 deadeye/execution_module/aim_debug_video.py
+deadeye/execution_module/apex_recoil.py
 deadeye/ui/i18n_local.py
 tests/test_aim_assist.py
 tests/test_aim_debug_video.py
 tests/test_aim_pid.py
+tests/test_apex_recoil.py
+tools/recoil_capture_template.py
 docs/superpowers/specs/2026-12-04-aim-assist-mode-design.md
 docs/superpowers/plans/2026-12-04-aim-assist-mode.md
 

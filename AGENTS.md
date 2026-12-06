@@ -14,8 +14,12 @@
 
 1. **模型权重**：`weights/` 全目录（`.pt` / `.onnx` / `.engine` 及 sidecar）。训练数据集同样不外传。
 2. **高级自动瞄准模块**（公开仓库只带 `simple_pid_aim.py` 基础示例）：
-   - `deadeye/execution_module/advanced_auto_aim.py`（完整控制律：吸附 / 粘滞 / 让位 / 爬升 / 自动扳机 / 瞄准点比例）
+   - `deadeye/execution_module/advanced_auto_aim.py`（完整控制律：吸附 / 粘滞 / 让位 / 爬升 / 自动扳机 / 瞄准点比例 / 压枪集成）
    - `deadeye/execution_module/aim_debug_video.py`（逐帧调试录像）
+   - `deadeye/execution_module/apex_recoil.py`（APEX 压枪引擎：弹道回放 / 武器栏识别 / 切枪状态机）
+   - `tools/recoil_capture_template.py`（武器识别模板截取工具）
+   - `config/recoil_weapons.json` + `config/trajectories/`（压枪武器名册与弹道数据）
+   - `tests/test_apex_recoil.py`（压枪测试）
 3. **内核虚拟鼠标驱动及装配**（含 .sys/.inf/.cat 驱动安装包）：
    - `deadeye/execution_module/mouse_control/` 整目录
    - `deadeye/execution_module/mouse_control_wiring.py`
