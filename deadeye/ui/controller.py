@@ -176,8 +176,7 @@ class Controller(QObject):
         self._exiting = False
         self._last_paused: bool | None = None
         self._listeners: list = []
-        # 瞄准开关：运行条开关（常开）与「按住左键」分开记，取或后生效
-        self._aim_switch_on = False
+        # 瞄准开关：只认「按住左键」，无常开开关
         self._aim_hold = False
         self._aim_events = {'press': 0, 'release': 0, 'blocked': 0}
 
@@ -207,7 +206,6 @@ class Controller(QObject):
 
         self.run_bar.runClicked.connect(self._on_run_clicked)
         self.run_bar.exitClicked.connect(self.exit_program)
-        self.run_bar.aimToggled.connect(self.set_aim)
         self.run_bar.shootToggled.connect(self.set_shoot)
 
         self.bridge.hotkey.connect(self._on_hotkey)
@@ -335,7 +333,7 @@ class Controller(QObject):
         return None
 
     def _sync_switches_from_params(self) -> None:
-        """未运行时，两个开关反映执行模块的启动初始值。"""
+        """未运行时，自动扳机开关反映执行模块的启动初始值（瞄准无常开开关）。"""
         cls = self._exec_class()
         if cls is None or not issubclass(cls, ConfigurableMixin):
             self.run_bar.set_aim(False)
@@ -343,23 +341,12 @@ class Controller(QObject):
             return
         keys = {f.key for f in cls.get_config_spec()}
         stored = self.panel.params.get(cls.__name__, {})
-        startup_aim = bool(stored.get('enable_auto_aim', False)) if 'enable_auto_aim' in keys else False
-        self._aim_switch_on = startup_aim
-        self.run_bar.set_aim(startup_aim)
+        self.run_bar.set_aim(False)
         self.run_bar.set_shoot(bool(stored.get('enable_auto_shoot', False)) if 'enable_auto_shoot' in keys else False)
 
-    def set_aim(self, on: bool) -> None:
-        """运行条开关：置「常开」状态（与「按住左键」取或，不互相覆盖）。"""
-        self._aim_switch_on = bool(on)
-        self._apply_aim_state()
-
     def _apply_aim_state(self) -> None:
-        """有效瞄准状态 = 开关常开 or 左键按住。
-
-        取「或」而不是「最后一个事件说了算」：否则玩家在游戏里松一次左键，
-        就会把用户手动打开的常开开关顶掉。
-        """
-        effective = bool(self._aim_switch_on or self._aim_hold)
+        """有效瞄准状态 = 按住左键（瞄准指示灯只做显示）。"""
+        effective = bool(self._aim_hold)
         module = self._aim_module()
         if module is not None:
             module.enable_auto_aim = effective
@@ -456,8 +443,7 @@ class Controller(QObject):
             core = DeadEyeCore(camera_module, detect_module,
                                execution_modules=[exec_module], **tracking_config)
             core.fps_displayer = self.fps_sink
-            if core.if_paused:
-                core.switch_pause_state()
+            # 启动后默认暂停，按 F6（或运行按钮）才开始
 
             self.detect_module = detect_module
             self.camera_module = camera_module
@@ -621,14 +607,9 @@ class Controller(QObject):
         """按下不处理：系统按键重复会连发 press，只认 release。"""
 
     def _on_key_release(self, key) -> None:
-        char = getattr(key, 'char', None)
-        if not char:
-            return
-        char = char.lower()
-        if char == 'p':
+        """F6 = 暂停 / 继续（唯一的运行热键；启动后默认暂停，按 F6 开始）。"""
+        if key == keyboard.Key.f6:
             self.bridge.hotkey.emit('pause')
-        elif char == 'o':
-            self.bridge.hotkey.emit('exit')
 
     def _on_click(self, x: int, y: int, button, pressed: bool) -> None:
         if button == mouse.Button.left:
@@ -637,9 +618,7 @@ class Controller(QObject):
     def _on_hotkey(self, name: str) -> None:
         if self._typing_in_field():
             return  # 在输入框里打字不该触发全局热键
-        if name == 'exit':
-            self.exit_program()
-        elif name == 'pause':
+        if name == 'pause':
             self.toggle_pause()
 
     def _on_aim_hold(self, pressed: bool, x: int, y: int) -> None:
@@ -667,7 +646,7 @@ class Controller(QObject):
     def _teardown(self) -> None:
         ev = self._aim_events
         print(f'瞄准开关: 左键按下 {ev["press"]} 次 / 抬起 {ev["release"]} 次 / '
-              f'落在界面被拦 {ev["blocked"]} 次 / 常开开关 {"开" if self._aim_switch_on else "关"}')
+              f'落在界面被拦 {ev["blocked"]} 次')
         try:
             if self.core is not None:
                 self.core.on_exit()

@@ -93,10 +93,14 @@ def test_hidden_switch_fields_are_not_in_form(window):
 def test_switches_write_startup_values(window):
     controller = window.controller
     _exec_cls, exec_name = _exec_module(window)
-    controller.set_aim(True)
+    # 瞄准无常开开关：只随左键按住状态走
+    controller._aim_hold = True
+    controller._apply_aim_state()
     assert controller.panel.params[exec_name]['enable_auto_aim'] is True
     assert window.run_bar._aim is True
-    controller.set_aim(False)
+    controller._aim_hold = False
+    controller._apply_aim_state()
+    assert controller.panel.params[exec_name]['enable_auto_aim'] is False
 
 
 def test_module_switch_rebuilds_form(window):
@@ -139,10 +143,11 @@ def test_run_bar_states(window):
     assert bar._run_button.text() == i18n.t(lang, 'btn_continue')
     bar.set_state('idle')
     assert bar._run_button.text() == i18n.t(lang, 'btn_start')
-    # 未运行时开关可编辑（启动初始值），启动过程中才禁用
-    assert bar._aim_row['switch'].isEnabled()
-    bar.set_state('starting')
+    # 瞄准开关是指示灯（始终不可交互）；扳机开关在可运行态可编辑
     assert not bar._aim_row['switch'].isEnabled()
+    assert bar._shoot_row['switch'].isEnabled()
+    bar.set_state('starting')
+    assert not bar._shoot_row['switch'].isEnabled()
     bar.set_state('idle')
 
 

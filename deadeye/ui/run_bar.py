@@ -27,7 +27,6 @@ STATES = ('idle', 'starting', 'running', 'paused', 'failed', 'stopping')
 class RunBar(QFrame):
     runClicked = Signal()
     exitClicked = Signal()
-    aimToggled = Signal(bool)
     shootToggled = Signal(bool)
 
     def __init__(self, lang: str, parent: QWidget | None = None):
@@ -117,7 +116,8 @@ class RunBar(QFrame):
         layout.addStretch(1)
 
         if which == 'aim':
-            switch.toggled.connect(lambda on: self.aimToggled.emit(on))
+            # 瞄准 = 按住左键生效，无常开开关：这个开关只做状态指示，不可交互
+            switch.setEnabled(False)
         else:
             switch.toggled.connect(lambda on: self.shootToggled.emit(on))
         return {'layout': layout, 'label': label, 'switch': switch, 'pill': pill}
@@ -177,8 +177,8 @@ class RunBar(QFrame):
         self._aim_row['label'].setText(i18n.t(lang, 'auto_aim'))
         self._shoot_row['label'].setText(i18n.t(lang, 'auto_shoot'))
         switches_enabled = state in ('idle', 'failed', 'running', 'paused')
-        for row in (self._aim_row, self._shoot_row):
-            row['switch'].setEnabled(switches_enabled)
+        self._aim_row['switch'].setEnabled(False)   # 指示灯，不可交互
+        self._shoot_row['switch'].setEnabled(switches_enabled)
         self._refresh_switch(self._aim_row, self._aim)
         self._refresh_switch(self._shoot_row, self._shoot)
 

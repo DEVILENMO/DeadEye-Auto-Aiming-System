@@ -209,39 +209,18 @@ class _FakeCore:
         self.if_paused = False
 
 
-def test_aim_switch_is_or_of_runbar_switch_and_mouse_hold(window):
-    """常开开关与「按住左键」取或：玩家松一次左键不该把手动打开的开关顶掉。"""
+def test_aim_follows_mouse_hold_only(window):
+    """瞄准状态只跟「按住左键」走，无常开开关，松开即停。"""
     controller = window.controller
     controller.core = _FakeCore()
     try:
-        controller.set_aim(True)                 # 运行条开关打开（常开）
-        assert window.run_bar._aim is True
-
-        # 游戏里的一次点击：按下 → 抬起
         controller._aim_hold = True
         controller._apply_aim_state()
         assert window.run_bar._aim is True
+
         controller._aim_hold = False
         controller._apply_aim_state()
-        assert window.run_bar._aim is True, '松开左键不该关掉手动打开的常开开关'
-
-        controller.set_aim(False)                # 手动关掉
-        assert window.run_bar._aim is False
-    finally:
-        controller.core = None
-
-
-def test_aim_hold_toggles_when_no_switch(window):
-    controller = window.controller
-    controller.core = _FakeCore()
-    try:
-        controller.set_aim(False)
-        controller._aim_hold = True
-        controller._apply_aim_state()
-        assert window.run_bar._aim is True
-        controller._aim_hold = False
-        controller._apply_aim_state()
-        assert window.run_bar._aim is False
+        assert window.run_bar._aim is False, '松开左键即停止瞄准'
     finally:
         controller.core = None
 
@@ -279,7 +258,6 @@ def test_aim_press_outside_our_window_turns_aim_on(window, monkeypatch):
     # 命中测试：假装这个点最顶层的是游戏窗口（别的句柄）
     monkeypatch.setattr(ctrl, 'topmost_window_at', lambda x, y: 999999)
     try:
-        controller.set_aim(False)
         controller._on_click(100, 100, pyn_mouse.Button.left, True)
         assert controller._aim_events['press'] >= 1
         assert window.run_bar._aim is True
@@ -306,7 +284,6 @@ def test_game_click_reaches_the_running_execution_module(window, monkeypatch):
     controller.core.execution_modules = [module]
     monkeypatch.setattr(ctrl, 'topmost_window_at', lambda x, y: 999999)  # 游戏在前
     try:
-        controller.set_aim(False)
         assert module.enable_auto_aim is False
 
         controller._on_click(100, 100, pyn_mouse.Button.left, True)

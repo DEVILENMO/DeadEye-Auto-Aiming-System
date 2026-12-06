@@ -176,7 +176,7 @@ class PipelinePanel(QWidget):
         self._hotkey_title.setObjectName('GroupTitle')
         hotkey_layout.addWidget(self._hotkey_title)
         self._hotkey_lines: list[QLabel] = []
-        for _ in range(3):
+        for _ in range(2):
             line = QLabel()
             line.setObjectName('Hint')
             hotkey_layout.addWidget(line)
@@ -409,7 +409,7 @@ class PipelinePanel(QWidget):
         self._lang_label.setText(i18n.t(self._lang, 'language'))
         self._modules_label.setText(i18n.t(self._lang, 'rail_modules'))
         self._hotkey_title.setText(i18n.t(self._lang, 'hotkeys_title'))
-        for line, key in zip(self._hotkey_lines, ('hotkey_pause', 'hotkey_exit', 'hotkey_aim')):
+        for line, key in zip(self._hotkey_lines, ('hotkey_pause', 'hotkey_aim')):
             line.setText(i18n.t(self._lang, key))
         self._sync_modules_menu()
 
