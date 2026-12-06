@@ -88,10 +88,10 @@ def decode_detections(
         dets = _decode_end2end(output)
         need_nms = False
     elif layout == 'v8':
-        dets = _decode_v8(output)
+        dets = _decode_v8(output, conf_thres)
         need_nms = True
     elif layout == 'v5_v7':
-        dets = _decode_v5_v7(output)
+        dets = _decode_v5_v7(output, conf_thres)
         need_nms = True
     else:
         raise ValueError(f'未知输出布局: {layout}')
@@ -123,13 +123,30 @@ def decode_detections(
     return dets.astype(np.float32)
 
 
-def _decode_v8(pred: np.ndarray) -> np.ndarray:
-    """[4+nc, anchors] -> [n, 6]（模型输入坐标，未过滤）。导出图内已包含 sigmoid。"""
+def _decode_v8(pred: np.ndarray, conf_thres: float | None = None) -> np.ndarray:
+    """[4+nc, anchors] -> [n, 6]（模型输入坐标）。导出图内已包含 sigmoid。
+
+    conf_thres 非 None 时先按类别分数预筛 anchor，只为过阈值的少量行做
+    框坐标换算（320 模型 2100+ anchors，绝大多数行低于阈值，全量解码是纯浪费）。
+    """
     pred = pred.T  # [anchors, 4+nc]
-    boxes_cxcywh = pred[:, :4]
     class_scores = pred[:, 4:]
+    if class_scores.shape[1] == 0:
+        return np.zeros((0, 6), dtype=np.float32)
     class_ids = class_scores.argmax(axis=1)
     scores = class_scores.max(axis=1)
+
+    if conf_thres is not None:
+        keep = scores >= conf_thres
+        if not keep.any():
+            return np.zeros((0, 6), dtype=np.float32)
+        pred = pred[keep]
+        scores = scores[keep]
+        class_ids = class_ids[keep]
+        if pred.shape[0] == 0:
+            return np.zeros((0, 6), dtype=np.float32)
+
+    boxes_cxcywh = pred[:, :4]
 
     boxes = np.empty_like(boxes_cxcywh)
     boxes[:, 0] = boxes_cxcywh[:, 0] - boxes_cxcywh[:, 2] * 0.5
@@ -144,13 +161,28 @@ def _decode_v8(pred: np.ndarray) -> np.ndarray:
     return out
 
 
-def _decode_v5_v7(pred: np.ndarray) -> np.ndarray:
-    """[anchors, 5+nc] -> [n, 6]（模型输入坐标，未过滤）。conf = obj * cls。"""
+def _decode_v5_v7(pred: np.ndarray, conf_thres: float | None = None) -> np.ndarray:
+    """[anchors, 5+nc] -> [n, 6]（模型输入坐标）。conf = obj * cls。
+
+    同 _decode_v8：conf_thres 非 None 时先筛 obj*cls 再做框坐标换算。
+    """
     boxes_cxcywh = pred[:, :4]
     obj = pred[:, 4:5]
     class_scores = obj * pred[:, 5:]
+    if class_scores.shape[1] == 0:
+        return np.zeros((0, 6), dtype=np.float32)
     class_ids = class_scores.argmax(axis=1)
     scores = class_scores.max(axis=1)
+
+    if conf_thres is not None:
+        keep = scores >= conf_thres
+        if not keep.any():
+            return np.zeros((0, 6), dtype=np.float32)
+        boxes_cxcywh = boxes_cxcywh[keep]
+        scores = scores[keep]
+        class_ids = class_ids[keep]
+        if boxes_cxcywh.shape[0] == 0:
+            return np.zeros((0, 6), dtype=np.float32)
 
     boxes = np.empty_like(boxes_cxcywh)
     boxes[:, 0] = boxes_cxcywh[:, 0] - boxes_cxcywh[:, 2] * 0.5
@@ -158,7 +190,7 @@ def _decode_v5_v7(pred: np.ndarray) -> np.ndarray:
     boxes[:, 2] = boxes_cxcywh[:, 0] + boxes_cxcywh[:, 2] * 0.5
     boxes[:, 3] = boxes_cxcywh[:, 1] + boxes_cxcywh[:, 3] * 0.5
 
-    out = np.zeros((pred.shape[0], 6), dtype=np.float32)
+    out = np.zeros((boxes_cxcywh.shape[0], 6), dtype=np.float32)
     out[:, :4] = boxes
     out[:, 4] = scores
     out[:, 5] = class_ids

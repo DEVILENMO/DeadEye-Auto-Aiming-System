@@ -21,6 +21,7 @@ class DeadEyeCore(ConfigurableMixin):
         cls.register_float('match_iou_threshold', 0.3, label='匹配 IoU 门控', min_value=0.05, max_value=0.95, step=0.05)
         cls.register_int('max_missed_frames', 5, label='漏检保留帧数', min_value=0, max_value=60, step=1)
         cls.register_int('min_hits_to_confirm', 1, label='确认命中帧数', min_value=1, max_value=10, step=1)
+        cls.register_int('inference_fps_limit', 120, label='AI帧率上限(0=不限)', min_value=0, max_value=600, step=10)
         cls.register_bool('verbose', False, label='逐帧检测调试打印')
 
     def __init__(
@@ -33,6 +34,7 @@ class DeadEyeCore(ConfigurableMixin):
         match_iou_threshold: float = 0.3,
         max_missed_frames: int = 5,
         min_hits_to_confirm: int = 1,
+        inference_fps_limit: int = 120,
         verbose: bool = False,
     ):
         print('Initing DeadEye core system...')
@@ -42,6 +44,12 @@ class DeadEyeCore(ConfigurableMixin):
         self.verbose = verbose  # 逐帧调试打印开关（高帧率下建议关闭）
         self.detect_module = detect_module
         self.execution_modules = execution_modules or []
+
+        # AI 帧率上限：0 = 不限速；限速在推理前 sleep 剩余间隔，
+        # 借助相机线程的 update_image 背压同时节流采集，把 GPU 空闲还给游戏
+        self.inference_fps_limit = max(0, int(inference_fps_limit))
+        self._min_infer_interval = (1.0 / self.inference_fps_limit) if self.inference_fps_limit > 0 else 0.0
+        self._last_infer_t = 0.0
 
         self.tracker = tracker or TargetTracker(
             match_iou_threshold=match_iou_threshold,
@@ -137,6 +145,14 @@ class DeadEyeCore(ConfigurableMixin):
                 self._last_frame_for_output = image.copy()
             else:
                 self._last_frame_for_output = None
+
+            # 帧率限速：距上次推理不足一个间隔时 sleep 剩余时间（相机线程
+            # 此时阻塞在 update_image 上，采集被一并节流，GPU 得到空闲窗口）
+            if self._min_infer_interval > 0:
+                wait = self._min_infer_interval - (time.perf_counter() - self._last_infer_t)
+                if wait > 0:
+                    time.sleep(wait)
+            self._last_infer_t = time.perf_counter()
 
             self.new_target_list = self.detect_module.target_detect(image)
             self.target_updated.release()
