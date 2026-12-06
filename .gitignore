@@ -39,6 +39,7 @@ deadeye/execution_module/mouse_control_wiring.py
 deadeye/execution_module/advanced_auto_aim.py
 deadeye/execution_module/aim_debug_video.py
 deadeye/execution_module/apex_recoil.py
+deadeye/execution_module/apex_recoil_module.py
 deadeye/ui/i18n_local.py
 tests/test_aim_assist.py
 tests/test_aim_debug_video.py
@@ -57,6 +58,7 @@ res/videos/aimlab_test_2.mp4
 # 压枪识别模板（训练场截图产物，私有，不入库）
 res/recoil_templates/
 res/recoil_status_templates/
+res/recoil_ocr_model/
 
 # 私有线同步脚本与说明（只属于私有仓库，公开线不跟踪）
 tools/sync_private.py

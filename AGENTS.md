@@ -17,6 +17,7 @@
    - `deadeye/execution_module/advanced_auto_aim.py`（完整控制律：吸附 / 粘滞 / 让位 / 爬升 / 自动扳机 / 瞄准点比例 / 压枪集成）
    - `deadeye/execution_module/aim_debug_video.py`（逐帧调试录像）
    - `deadeye/execution_module/apex_recoil.py`（APEX 压枪引擎：弹道回放 / 武器栏识别 / 切枪状态机）
+   - `deadeye/execution_module/apex_recoil_module.py`（压枪独立执行模块：单独选「只压枪」用，含 1kHz 回放线程模式）
    - `tools/recoil_capture_template.py`（武器识别模板截取工具）
    - `config/recoil_weapons.json` + `config/trajectories/`（压枪武器名册与弹道数据）
    - `res/recoil_templates/` + `res/recoil_status_templates/`（武器识别/状态判别模板图）
