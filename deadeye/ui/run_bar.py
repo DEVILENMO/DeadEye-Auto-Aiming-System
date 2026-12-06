@@ -76,6 +76,20 @@ class RunBar(QFrame):
         fps_col.addWidget(self._fps_label)
         root.addLayout(fps_col)
 
+        # 压枪识别状态（调试：当前认出的枪 / 状态 / 槽位 / 时效）
+        recoil_col = QVBoxLayout()
+        recoil_col.setSpacing(0)
+        self._recoil_value = QLabel('—')
+        self._recoil_value.setObjectName('FpsValue')
+        self._recoil_value.setMinimumWidth(150)
+        self._recoil_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._recoil_label = QLabel()
+        self._recoil_label.setObjectName('FpsLabel')
+        self._recoil_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        recoil_col.addWidget(self._recoil_value)
+        recoil_col.addWidget(self._recoil_label)
+        root.addLayout(recoil_col)
+
         # 按钮
         button_col = QVBoxLayout()
         button_col.setSpacing(6)
@@ -138,6 +152,10 @@ class RunBar(QFrame):
     def set_fps(self, text: str) -> None:
         self._fps_value.setText(text)
 
+    def set_recoil(self, text: str) -> None:
+        """压枪识别状态（当前认出的武器等，调试显示）。"""
+        self._recoil_value.setText(text if text else '—')
+
     def set_aim(self, on: bool) -> None:
         self._aim = bool(on)
         self._refresh_switch(self._aim_row, self._aim)
@@ -159,6 +177,7 @@ class RunBar(QFrame):
         theme.restyle(self._pill)
 
         self._fps_label.setText(i18n.t(lang, 'fps').upper())
+        self._recoil_label.setText(i18n.t(lang, 'recoil_status').upper())
         self._detail_label.setText(self._detail_text)
 
         run_text = {

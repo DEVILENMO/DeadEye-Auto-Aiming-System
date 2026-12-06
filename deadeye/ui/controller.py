@@ -605,6 +605,12 @@ class Controller(QObject):
         self.run_bar.set_state('paused' if paused else 'running')
 
     def _poll_fps(self) -> None:
+        # 压枪识别状态（调试显示）：4Hz 跟 FPS 一起刷
+        try:
+            text = self.recoil_module.status_text() if self.recoil_module is not None else ''
+            self.run_bar.set_recoil(text)
+        except Exception:
+            pass
         if self.core is None:
             self.run_bar.set_fps('0')
             return
@@ -690,6 +696,7 @@ class Controller(QObject):
                 self.recoil_module.on_exit()
         except Exception:
             pass
+        self.recoil_module = None
         try:
             if self.core is not None:
                 self.core.on_exit()
