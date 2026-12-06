@@ -44,6 +44,7 @@ deadeye/ui/i18n_local.py
 tests/test_aim_assist.py
 tests/test_aim_debug_video.py
 tests/test_aim_pid.py
+tests/test_aim_reversal.py
 tests/test_apex_recoil.py
 tools/recoil_capture_template.py
 docs/superpowers/specs/2026-12-04-aim-assist-mode-design.md
