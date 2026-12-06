@@ -46,13 +46,16 @@ requires_advanced = pytest.mark.skipif(
 )
 
 
-def test_window_builds_five_stages(window):
+def test_window_builds_stages(window):
     panel = window.panel
     assert [panel._nav_items[s].stage_id() for s in ('input', 'detect', 'tracking', 'exec', 'control')] == \
         ['input', 'detect', 'tracking', 'exec', 'control']
     assert panel.current_stage() == 'input'
-    # 流水线顺序 = 数据流顺序
-    assert [sid for sid, *_ in i18n.STAGES] == ['input', 'detect', 'tracking', 'exec', 'control']
+    # 流水线顺序 = 数据流顺序（压枪段在执行与控制之间，私有环境才有）
+    assert [sid for sid, *_ in i18n.STAGES] in (
+        ['input', 'detect', 'tracking', 'exec', 'control'],
+        ['input', 'detect', 'tracking', 'exec', 'recoil', 'control'],
+    )
 
 
 def test_stage_switch_shows_only_that_form(window):

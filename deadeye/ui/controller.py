@@ -35,6 +35,11 @@ from deadeye.ui.discovery import discover_subclasses
 from deadeye.ui.pipeline_panel import PipelinePanel
 from deadeye.ui.run_bar import RunBar
 
+try:  # 压枪独立模块（私有）：公开仓库没有 → 「压枪」段自动隐藏
+    from deadeye.execution_module.apex_recoil_module import ApexRecoilModule
+except Exception:
+    ApexRecoilModule = None
+
 # 执行段的默认模块：本机装了「高级自动瞄准模块」就用它，
 # 公开仓库里没有那个模块 → 退回仓库自带的「基础 PID 辅助瞄准」示例。
 DEFAULT_EXEC_MODULE = str(local_ext.attr('LOCAL_DEFAULT_EXEC', 'SimplePidAimModule'))
@@ -44,6 +49,7 @@ DEFAULT_SELECTED = {
     'detect': 'YoloDetector',
     'tracking': 'DeadEyeCore',
     'exec': DEFAULT_EXEC_MODULE,
+    'recoil': 'ApexRecoilModule',
     'control': 'SimpleMouseController',
 }
 
@@ -109,6 +115,8 @@ def build_module_maps(data: dict) -> tuple[dict[str, dict[str, type]], dict[str,
         # 「控制」段必须在 exec 之后扫描：本地驱动接入点（mouse_control_wiring）
         # 是靠 exec 段的模块扫描被导入并完成替换的。
         'control': discover_subclasses('deadeye.execution_module', MouseControlModule),
+        # 「压枪」段：独立节奏模块（私有），不在执行段扫描范围里
+        'recoil': ({'ApexRecoilModule': ApexRecoilModule} if ApexRecoilModule is not None else {}),
     }
     if not class_maps['input']:
         class_maps['input'] = {'SimpleScreenShotCamera': SimpleScreenShotCamera}
@@ -123,13 +131,16 @@ def build_module_maps(data: dict) -> tuple[dict[str, dict[str, type]], dict[str,
         'input': data.get('input_module'),
         'detect': data.get('detect_module'),
         'exec': data.get('exec_module'),
+        'recoil': data.get('recoil_module'),
         'control': data.get('control_module'),
     }
     selected: dict[str, str] = {}
     for stage_id, class_map in class_maps.items():
+        if not class_map:
+            continue  # 该段没有可用模块（如公开仓库的压枪段）
         name = saved.get(stage_id)
         if name not in class_map:
-            name = DEFAULT_SELECTED[stage_id]
+            name = DEFAULT_SELECTED.get(stage_id)
         if name not in class_map:
             name = next(iter(class_map))
         selected[stage_id] = name
@@ -148,12 +159,15 @@ def load_preferences(data: dict) -> tuple[str, str, dict[str, dict[str, Any]]]:
 
 
 def load_visibility(data: dict) -> dict[str, bool]:
-    """从设置里取左栏可见性；未记录的段默认显示。"""
+    """从设置里取左栏可见性；未记录的段默认显示（压枪段无模块时默认隐藏）。"""
     hidden = data.get('hidden_stages')
     if not isinstance(hidden, (list, tuple)):
         hidden = []
     hidden_set = {str(sid) for sid in hidden}
-    return {sid: sid not in hidden_set for sid, *_ in i18n.STAGES}
+    visible = {sid: sid not in hidden_set for sid, *_ in i18n.STAGES}
+    if ApexRecoilModule is None:
+        visible['recoil'] = False  # 没装压枪模块的（公开仓库）环境
+    return visible
 
 
 class Controller(QObject):
@@ -169,6 +183,7 @@ class Controller(QObject):
         self.detect_module = None
         self.camera_module = None
         self.control_module = None
+        self.recoil_module = None
         self.fps_sink = FpsSink()
         self.bridge = Bridge()
 
@@ -287,6 +302,7 @@ class Controller(QObject):
             'input_module': self.panel.selected_module('input'),
             'detect_module': self.panel.selected_module('detect'),
             'exec_module': self.panel.selected_module('exec'),
+            'recoil_module': self.panel.selected_module('recoil') or '',
             'control_module': self.panel.selected_module('control'),
             # 只影响左栏显示，流水线照常工作
             'hidden_stages': self.panel.hidden_stages(),
@@ -437,6 +453,10 @@ class Controller(QObject):
                 exec_cls, view_range, self._raw_config(exec_cls), control_module
             )
 
+            # 压枪段：独立模块（不在 DeadEyeCore 的执行列表里，回放线程自驱）
+            stage = 'recoil'
+            self.recoil_module = self._build_recoil_module(view_range, control_module)
+
             stage = 'tracking'
             self.bridge.progress.emit(stage, i18n.t(self.lang, 'progress_core'))
             tracking_config = DeadEyeCore.parse_config(self._raw_config(DeadEyeCore))
@@ -461,6 +481,18 @@ class Controller(QObject):
         if config and not self._accepts_kwargs(cls, config):
             return cls()
         return cls(**config)
+
+    def _build_recoil_module(self, view_range, control_module) -> Any | None:
+        """按「压枪」段的选择实例化压枪模块；回放线程随后在 _on_started 启动。"""
+        cls = self.panel.class_maps.get('recoil', {}).get(self.panel.selected_module('recoil'))
+        if cls is None:
+            return None
+        config = cls.parse_config(self._raw_config(cls)) if issubclass(cls, ConfigurableMixin) else {}
+        config['mouse_controller'] = control_module
+        try:
+            return cls(view_range, **config)
+        except TypeError:
+            return cls(**config)
 
     @staticmethod
     def _accepts_kwargs(cls: type, config: dict) -> bool:
@@ -509,6 +541,12 @@ class Controller(QObject):
         self.run_bar.set_detail('')
         self._refresh_run_state()
         self._warn_capture_covered()
+        # 压枪回放线程在流水线就绪后启动（引擎自驱节奏，与检测帧率解耦）
+        if self.recoil_module is not None:
+            try:
+                self.recoil_module.start()
+            except Exception as e:
+                print(f'压枪模块启动失败: {e}')
 
         module = self._aim_module()
         if module is not None:
@@ -647,6 +685,11 @@ class Controller(QObject):
         ev = self._aim_events
         print(f'瞄准开关: 左键按下 {ev["press"]} 次 / 抬起 {ev["release"]} 次 / '
               f'落在界面被拦 {ev["blocked"]} 次')
+        try:
+            if self.recoil_module is not None:
+                self.recoil_module.on_exit()
+        except Exception:
+            pass
         try:
             if self.core is not None:
                 self.core.on_exit()

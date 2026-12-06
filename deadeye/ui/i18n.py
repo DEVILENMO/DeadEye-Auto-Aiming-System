@@ -156,6 +156,7 @@ STAGES: list[tuple[str, str, str, str, str]] = [
     ('detect', '检测', 'Detection', '在每一帧里找出目标', 'Find targets in every frame'),
     ('tracking', '追踪', 'Tracking', '跨帧关联目标并平滑位置', 'Associate and smooth targets across frames'),
     ('exec', '执行', 'Execution', '把追踪结果对接到下游动作', 'Drive downstream actions from tracks'),
+    ('recoil', '压枪', 'Recoil', '独立节奏的弹道回放（不依赖检测帧率）', 'Recoil replay on its own cadence (independent of detection fps)'),
     ('control', '控制', 'Control', '把动作送进系统输入栈', 'Send actions to the system input stack'),
 ]
 

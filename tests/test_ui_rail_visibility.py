@@ -1,4 +1,4 @@
-# coding: utf-8
+﻿# coding: utf-8
 """左栏模块可见性与「控制」段（鼠标控制模块）的测试。
 
 覆盖两件事：
@@ -67,7 +67,7 @@ def test_hiding_current_stage_falls_back_to_a_visible_one(window):
 
 def test_cannot_hide_the_last_visible_stage(window):
     panel = window.panel
-    for stage in ('detect', 'tracking', 'exec', 'control'):
+    for stage in ('detect', 'tracking', 'exec', 'recoil', 'control'):
         panel.set_stage_visible(stage, False)
     assert panel.visible_stages() == ['input']
 
@@ -122,7 +122,7 @@ def test_restored_visibility_applies_at_startup(app):
     win = MainWindow({'hidden_stages': ['detect', 'control']}, start_listeners=False)
     try:
         assert win.panel.hidden_stages() == ['detect', 'control']
-        assert win.panel.visible_stages() == ['input', 'tracking', 'exec']
+        assert win.panel.visible_stages() == ['input', 'tracking', 'exec', 'recoil']
         assert win.panel._nav_items['detect'].isHidden() is True
         assert win.panel._nav_items['control'].isHidden() is True
     finally:
@@ -135,7 +135,7 @@ def test_hidden_stage_index_is_renumbered(window):
     assert panel._nav_items['input'].index_label.text() == '1'
     assert panel._nav_items['tracking'].index_label.text() == '2'
     assert panel._nav_items['exec'].index_label.text() == '3'
-    assert panel._nav_items['control'].index_label.text() == '4'
+    assert panel._nav_items['control'].index_label.text() in ('4', '5')  # 有压枪段时为 5
 
 
 # ------------------------------------------------------------ 「控制」段
