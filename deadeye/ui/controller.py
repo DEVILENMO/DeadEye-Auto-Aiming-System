@@ -23,6 +23,7 @@ from pynput import keyboard, mouse
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QWidget
 
+from deadeye import paths
 from deadeye.base.configurable import ConfigurableMixin
 from deadeye.base.modules import BaseCamera, DetectModule, ExecutionModule, MouseControlModule
 from deadeye.core import DeadEyeCore
@@ -40,6 +41,12 @@ try:  # 压枪独立模块（私有）：公开仓库没有 → 「压枪」段�
 except Exception:
     ApexRecoilModule = None
 
+try:  # 枪械识别独立服务（私有）：公开仓库没有 → 「枪械识别」段自动隐藏
+    from deadeye.execution_module.apex_weapon_recognition_module import (
+        ApexWeaponRecognitionModule)
+except Exception:
+    ApexWeaponRecognitionModule = None
+
 # 执行段的默认模块：本机装了「高级自动瞄准模块」就用它，
 # 公开仓库里没有那个模块 → 退回仓库自带的「基础 PID 辅助瞄准」示例。
 DEFAULT_EXEC_MODULE = str(local_ext.attr('LOCAL_DEFAULT_EXEC', 'SimplePidAimModule'))
@@ -49,6 +56,7 @@ DEFAULT_SELECTED = {
     'detect': 'YoloDetector',
     'tracking': 'DeadEyeCore',
     'exec': DEFAULT_EXEC_MODULE,
+    'recognition': 'ApexWeaponRecognitionModule',
     'recoil': 'ApexRecoilModule',
     'control': 'SimpleMouseController',
 }
@@ -103,6 +111,7 @@ class Bridge(QObject):
     started = Signal(object)          # DeadEyeCore
     failed = Signal(str, str)         # stage_id, message
     stopped = Signal()
+    pipelineStopped = Signal()        # 流水线手动停止（区别于退出程序）
 
 
 def build_module_maps(data: dict) -> tuple[dict[str, dict[str, type]], dict[str, str]]:
@@ -117,6 +126,9 @@ def build_module_maps(data: dict) -> tuple[dict[str, dict[str, type]], dict[str,
         'control': discover_subclasses('deadeye.execution_module', MouseControlModule),
         # 「压枪」段：独立节奏模块（私有），不在执行段扫描范围里
         'recoil': ({'ApexRecoilModule': ApexRecoilModule} if ApexRecoilModule is not None else {}),
+        # 「枪械识别」段：独立识别服务（私有），产出结果供压枪等模块读取
+        'recognition': ({'ApexWeaponRecognitionModule': ApexWeaponRecognitionModule}
+                        if ApexWeaponRecognitionModule is not None else {}),
     }
     if not class_maps['input']:
         class_maps['input'] = {'SimpleScreenShotCamera': SimpleScreenShotCamera}
@@ -131,6 +143,7 @@ def build_module_maps(data: dict) -> tuple[dict[str, dict[str, type]], dict[str,
         'input': data.get('input_module'),
         'detect': data.get('detect_module'),
         'exec': data.get('exec_module'),
+        'recognition': data.get('recognition_module'),
         'recoil': data.get('recoil_module'),
         'control': data.get('control_module'),
     }
@@ -158,18 +171,6 @@ def load_preferences(data: dict) -> tuple[str, str, dict[str, dict[str, Any]]]:
     return lang, theme_mode, params
 
 
-def load_visibility(data: dict) -> dict[str, bool]:
-    """从设置里取左栏可见性；未记录的段默认显示（压枪段无模块时默认隐藏）。"""
-    hidden = data.get('hidden_stages')
-    if not isinstance(hidden, (list, tuple)):
-        hidden = []
-    hidden_set = {str(sid) for sid in hidden}
-    visible = {sid: sid not in hidden_set for sid, *_ in i18n.STAGES}
-    if ApexRecoilModule is None:
-        visible['recoil'] = False  # 没装压枪模块的（公开仓库）环境
-    return visible
-
-
 class Controller(QObject):
     def __init__(self, panel: PipelinePanel, run_bar: RunBar, lang: str,
                  theme_mode: str, parent: QObject | None = None, start_listeners: bool = True):
@@ -183,9 +184,16 @@ class Controller(QObject):
         self.detect_module = None
         self.camera_module = None
         self.control_module = None
+        self.recognition_module = None
         self.recoil_module = None
         self.fps_sink = FpsSink()
         self.bridge = Bridge()
+        # 运行条状态槽：key -> 模块（模块经 status_slots/status_values 自注册）
+        self._status_modules: dict[str, object] = {}
+        # 模块 -> 运行条卡片 group_key（每张模块卡片单独显示运行点）
+        self._module_groups: dict[int, str] = {}
+        # group_key -> 模块对象（运行点判断用）
+        self._status_module_objs: dict[int, object] = {}
 
         self._starting = False
         self._exiting = False
@@ -194,6 +202,10 @@ class Controller(QObject):
         # 瞄准开关：只认「按住左键」，无常开开关
         self._aim_hold = False
         self._aim_events = {'press': 0, 'release': 0, 'blocked': 0}
+        # F6/F7 运行期开关：辅助瞄准 / 压枪（键位在「程序设置」页可改）
+        self._aim_enabled = True
+        self._recoil_enabled = True
+        self._hotkeys = {'aim': 'f6', 'recoil': 'f7'}
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -215,13 +227,12 @@ class Controller(QObject):
     def _connect(self) -> None:
         self.panel.moduleChanged.connect(lambda *_args: self._schedule_save())
         self.panel.paramChanged.connect(self._on_param_changed)
-        self.panel.moduleVisibilityChanged.connect(lambda *_args: self._schedule_save())
+        self.panel.appHotkeyChanged.connect(self._on_app_hotkey_changed)
         self.panel.themeChanged.connect(self.set_theme)
         self.panel.languageChanged.connect(self.set_language)
 
         self.run_bar.runClicked.connect(self._on_run_clicked)
         self.run_bar.exitClicked.connect(self.exit_program)
-        self.run_bar.shootToggled.connect(self.set_shoot)
 
         self.bridge.hotkey.connect(self._on_hotkey)
         self.bridge.aimHold.connect(self._on_aim_hold)
@@ -229,6 +240,7 @@ class Controller(QObject):
         self.bridge.started.connect(self._on_started)
         self.bridge.failed.connect(self._on_failed)
         self.bridge.stopped.connect(self._on_stopped)
+        self.bridge.pipelineStopped.connect(self._on_pipeline_stopped)
 
     def _start_listeners(self) -> None:
         try:
@@ -302,11 +314,11 @@ class Controller(QObject):
             'input_module': self.panel.selected_module('input'),
             'detect_module': self.panel.selected_module('detect'),
             'exec_module': self.panel.selected_module('exec'),
+            'recognition_module': self.panel.selected_module('recognition') or '',
             'recoil_module': self.panel.selected_module('recoil') or '',
             'control_module': self.panel.selected_module('control'),
-            # 只影响左栏显示，流水线照常工作
-            'hidden_stages': self.panel.hidden_stages(),
             'module_params': self.panel.params,
+            'hotkeys': dict(self._hotkeys),
         }
 
     def flush_settings(self) -> None:
@@ -326,6 +338,10 @@ class Controller(QObject):
         self.lang = lang
         self.panel.rebuild_texts(lang)
         self.run_bar.rebuild_texts(lang)
+        # 语言切换后板块标题（按语言解析的模块显示名）重新注册
+        if self.core is not None or self.recoil_module is not None \
+                or self.recognition_module is not None:
+            self._register_status_slots()
         window = self._window()
         if window is not None:
             window.setWindowTitle(i18n.t(lang, 'title'))
@@ -349,20 +365,12 @@ class Controller(QObject):
         return None
 
     def _sync_switches_from_params(self) -> None:
-        """未运行时，自动扳机开关反映执行模块的启动初始值（瞄准无常开开关）。"""
-        cls = self._exec_class()
-        if cls is None or not issubclass(cls, ConfigurableMixin):
-            self.run_bar.set_aim(False)
-            self.run_bar.set_shoot(False)
-            return
-        keys = {f.key for f in cls.get_config_spec()}
-        stored = self.panel.params.get(cls.__name__, {})
-        self.run_bar.set_aim(False)
-        self.run_bar.set_shoot(bool(stored.get('enable_auto_shoot', False)) if 'enable_auto_shoot' in keys else False)
+        """运行条已无瞄准/扳机开关（状态只由模块自身注册的状态槽展示）。"""
+        return
 
     def _apply_aim_state(self) -> None:
-        """有效瞄准状态 = 按住左键（瞄准指示灯只做显示）。"""
-        effective = bool(self._aim_hold)
+        """有效瞄准状态 = 按住左键 且 辅助瞄准开关（F6）开着。"""
+        effective = bool(self._aim_hold and self._aim_enabled)
         module = self._aim_module()
         if module is not None:
             module.enable_auto_aim = effective
@@ -370,10 +378,10 @@ class Controller(QObject):
         cls = self._exec_class()
         if cls is not None:
             self.panel.params.setdefault(cls.__name__, {})['enable_auto_aim'] = effective
-        self.run_bar.set_aim(effective)
         self._schedule_save()
 
     def set_shoot(self, on: bool) -> None:
+        """自动扳机开关已从运行条移除：保留方法写启动参数（兼容旧调用）。"""
         module = self._aim_module()
         if module is not None:
             module.enable_auto_shoot = bool(on)
@@ -381,7 +389,6 @@ class Controller(QObject):
         cls = self._exec_class()
         if cls is not None:
             self.panel.params.setdefault(cls.__name__, {})['enable_auto_shoot'] = bool(on)
-        self.run_bar.set_shoot(bool(on))
         self._schedule_save()
 
     # ------------------------------------------------------------ 启动
@@ -389,7 +396,38 @@ class Controller(QObject):
         if self.core is None:
             self.start_pipeline()
         else:
-            self.toggle_pause()
+            self.stop_pipeline()
+
+    def stop_pipeline(self) -> None:
+        """停止流水线（不退出程序）：拆掉各模块，运行条回到待机。"""
+        if self.core is None or self._starting or self._exiting:
+            return
+        self.run_bar.set_state('stopping')
+        threading.Thread(target=self._stop_worker, daemon=True).start()
+
+    def _stop_worker(self) -> None:
+        try:
+            if self.recoil_module is not None:
+                self.recoil_module.on_exit()
+        except Exception as e:
+            print(f'压枪模块停止失败: {e}')
+        self.recoil_module = None
+        try:
+            if self.recognition_module is not None:
+                self.recognition_module.on_exit()
+        except Exception as e:
+            print(f'枪械识别模块停止失败: {e}')
+        self.recognition_module = None
+        try:
+            if self.core is not None:
+                self.core.on_exit()
+        except Exception as e:
+            print(f'流水线停止失败: {e}')
+        self.core = None
+        self._status_modules = {}
+        self._module_groups = {}
+        self._status_module_objs = {}
+        self.bridge.pipelineStopped.emit()
 
     def _raw_config(self, cls: type) -> dict[str, Any]:
         return dict(self.panel.params.get(cls.__name__, {}))
@@ -404,6 +442,8 @@ class Controller(QObject):
 
         if detect_cls is YoloDetector:
             model_path = str(self._raw_config(detect_cls).get('model_path', '')).strip()
+            if model_path and not os.path.isabs(model_path) and not os.path.isfile(model_path):
+                model_path = paths.repo_path(model_path)  # 相对路径按仓库根解析
             if not model_path or not os.path.isfile(model_path):
                 self.run_bar.set_state('failed')
                 self.run_bar.set_detail(i18n.t(self.lang, 'err_model_invalid'))
@@ -447,23 +487,25 @@ class Controller(QObject):
                     stage, i18n.t(self.lang, 'progress_control', name=type(control_module).__name__)
                 )
 
+            # 枪械识别段先建（独立识别服务）：执行模块（apex 游戏模式）与
+            # 压枪模块都要拿它当识别源
+            stage = 'recognition'
+            recognition_module = self._build_standalone_module('recognition', view_range)
+            self.recognition_module = recognition_module
+
             stage = 'exec'
             self.bridge.progress.emit(stage, i18n.t(self.lang, 'progress_exec', name=exec_cls.__name__))
             exec_raw = dict(self._raw_config(exec_cls))
-            # 压枪段独立启用时，执行模块不再自起压枪引擎（避免双引擎双 OCR 双补偿）
-            recoil_active = self.panel.class_maps.get('recoil', {}).get(
-                self.panel.selected_module('recoil')) is not None
-            if recoil_active and exec_cls.__name__ == 'AdvancedAutoAimingModule':
-                if exec_raw.get('recoil_enable', True):
-                    exec_raw['recoil_enable'] = False
-                    print('压枪: 检测到「压枪」段独立启用，执行模块的内置压枪已关闭（单引擎）')
+            # 压枪已独立成「压枪」段（执行模块不再内置压枪引擎，天然单引擎）
             exec_module = self._instantiate_execution_module(
-                exec_cls, view_range, exec_raw, control_module
+                exec_cls, view_range, exec_raw, control_module,
+                recognition_source=recognition_module
             )
 
             # 压枪段：独立模块（不在 DeadEyeCore 的执行列表里，回放线程自驱）
             stage = 'recoil'
-            self.recoil_module = self._build_recoil_module(view_range, control_module)
+            self.recoil_module = self._build_recoil_module(
+                view_range, control_module, recognition_module)
 
             stage = 'tracking'
             self.bridge.progress.emit(stage, i18n.t(self.lang, 'progress_core'))
@@ -490,17 +532,41 @@ class Controller(QObject):
             return cls()
         return cls(**config)
 
-    def _build_recoil_module(self, view_range, control_module) -> Any | None:
-        """按「压枪」段的选择实例化压枪模块；回放线程随后在 _on_started 启动。"""
+    def _build_standalone_module(self, stage_id: str, view_range) -> Any | None:
+        """按独立段（recognition / recoil）的选择实例化模块。"""
+        cls = self.panel.class_maps.get(stage_id, {}).get(self.panel.selected_module(stage_id))
+        if cls is None:
+            return None
+        config = cls.parse_config(self._raw_config(cls)) if issubclass(cls, ConfigurableMixin) else {}
+        try:
+            return cls(view_range, **config)
+        except TypeError:
+            return cls(**config)
+
+    def _build_recoil_module(self, view_range, control_module,
+                             recognition_module=None) -> Any | None:
+        """按「压枪」段的选择实例化压枪模块；回放线程随后在 _on_started 启动。
+
+        枪械识别段建了识别服务时传给它做识别源（识别委托给识别模块）。
+        """
         cls = self.panel.class_maps.get('recoil', {}).get(self.panel.selected_module('recoil'))
         if cls is None:
             return None
         config = cls.parse_config(self._raw_config(cls)) if issubclass(cls, ConfigurableMixin) else {}
         config['mouse_controller'] = control_module
+        if recognition_module is not None and self._accepts_param(cls, 'recognition_source'):
+            config['recognition_source'] = recognition_module
         try:
             return cls(view_range, **config)
         except TypeError:
             return cls(**config)
+
+    @staticmethod
+    def _accepts_param(cls: type, name: str) -> bool:
+        try:
+            return name in inspect.signature(cls.__init__).parameters
+        except (TypeError, ValueError):
+            return False
 
     @staticmethod
     def _accepts_kwargs(cls: type, config: dict) -> bool:
@@ -524,11 +590,15 @@ class Controller(QObject):
 
     @staticmethod
     def _instantiate_execution_module(exec_cls: type, view_range, raw_config: dict,
-                                      mouse_controller: Any | None = None) -> Any:
+                                      mouse_controller: Any | None = None,
+                                      recognition_source: Any | None = None) -> Any:
         config = exec_cls.parse_config(raw_config) if issubclass(exec_cls, ConfigurableMixin) else {}
         if mouse_controller is not None and 'mouse_controller' not in config:
             if Controller._accepts_mouse_controller(exec_cls):
                 config['mouse_controller'] = mouse_controller
+        if recognition_source is not None and 'recognition_source' not in config:
+            if Controller._accepts_param(exec_cls, 'recognition_source'):
+                config['recognition_source'] = recognition_source
         try:
             return exec_cls(view_range, **config)
         except TypeError:
@@ -548,47 +618,67 @@ class Controller(QObject):
         self.panel.set_all_states('running')
         self.run_bar.set_detail('')
         self._refresh_run_state()
-        self._warn_capture_covered()
-        # 压枪回放线程在流水线就绪后启动（引擎自驱节奏，与检测帧率解耦）
+        # 独立段线程在流水线就绪后启动（识别/回放各自节奏，与检测帧率解耦）
+        if self.recognition_module is not None:
+            try:
+                self.recognition_module.start()
+            except Exception as e:
+                print(f'枪械识别模块启动失败: {e}')
         if self.recoil_module is not None:
             try:
                 self.recoil_module.start()
             except Exception as e:
                 print(f'压枪模块启动失败: {e}')
+        self._register_status_slots()
 
-        module = self._aim_module()
-        if module is not None:
-            self.run_bar.set_aim(bool(module.enable_auto_aim))
-            self.run_bar.set_shoot(bool(module.enable_auto_shoot))
+    def _register_status_slots(self) -> None:
+        """收集各模块声明的状态槽：每个模块一个板块，板块标题=模块显示名。
 
-    def _warn_capture_covered(self) -> None:
-        """抓取区域被自己的窗口盖住时提醒一次。
-
-        抓取区固定在屏幕中心，而 DeadEye 窗口默认就压在屏幕中心上——如果游戏
-        没在前台，检测器看到的是本界面而不是目标，表现就是「一直无目标」。
+        模块经 ``status_slots()`` 声明板块里的槽位（key + 标题），运行中
+        按 ``status_values()`` 轮询填充；运行条只管版面分配。
         """
-        window = self._window()
-        if window is None or not window.isVisible():
-            return
-        camera = self.camera_module
-        view = getattr(camera, 'view_range', None)
-        if not view:
-            return
-        screen = QApplication.primaryScreen()
-        if screen is None:
-            return
-        size = screen.size()
-        cx = size.width() // 2
-        cy = size.height() // 2
-        top = topmost_window_at(cx, cy)
-        try:
-            ours = int(window.winId())
-        except (TypeError, ValueError):
-            return
-        if top and top == ours:
-            print(f'[提示] 抓取区域 ({cx - view[0] // 2},{cy - view[1] // 2}) '
-                  f'-({cx + view[0] // 2},{cy + view[1] // 2}) 正被 DeadEye 窗口盖住：'
-                  f'检测器会看到界面而不是目标。把游戏窗口置顶，或把本窗口移开屏幕中心。')
+        self.run_bar.clear_status_groups()
+        self._status_modules = {}
+        self._module_groups = {}
+        self._status_module_objs = {}
+        modules = list(self.core.execution_modules if self.core else [])
+        if self.recognition_module is not None:
+            modules.append(self.recognition_module)
+        if self.recoil_module is not None:
+            modules.append(self.recoil_module)
+        aim_module = self._aim_module()      # 帧率跟着辅助瞄准模块显示
+        for module in modules:
+            slots = getattr(module, 'status_slots', None)
+            if not callable(slots):
+                continue
+            try:
+                declared = slots() or []
+            except Exception:
+                continue
+            declared = [(k, str(t)) for k, t in declared if k not in self._status_modules]
+            if not declared:
+                continue
+            title_key = self._module_status_title(module)
+            group_key = f'module_{id(module)}'
+            self._module_groups[id(module)] = group_key
+            self._status_module_objs[id(module)] = module
+            self.run_bar.add_status_group(group_key, title_key, declared,
+                                          include_fps=module is aim_module)
+            for key, _ in declared:
+                self._status_modules[key] = module
+
+    def _module_status_title(self, module: Any) -> str:
+        """板块标题：本地扩展的模块显示名（按当前语言），公开示例回退 i18n 通用键。
+
+        标题在注册时解析为文本；语言切换时 set_language 会重新注册板块。
+        """
+        cls_name = type(module).__name__
+        names = (local_ext.attr('MODULE_NAMES', {}) or {}).get(cls_name) or {}
+        text = names.get(self.lang) or names.get('zh') or names.get('en')
+        if text:
+            return text
+        fallback = {'SimplePidAimModule': 'auto_aim', 'AdvancedAutoAimingModule': 'auto_aim'}
+        return fallback.get(cls_name, 'module')
 
     def _on_failed(self, stage_id: str, message: str) -> None:
         self._starting = False
@@ -597,35 +687,61 @@ class Controller(QObject):
         self.run_bar.set_state('failed')
         self.run_bar.set_detail(i18n.t(self.lang, 'err_start_failed', error=message))
 
-    # ------------------------------------------------------------ 运行 / 暂停
+    # ------------------------------------------------------------ 运行 / 停止
     def toggle_pause(self) -> None:
-        if self.core is None:
-            return
-        self.core.switch_pause_state()
-        self._refresh_run_state()
+        """全局流水线暂停已移除：运行期开关只在各模块里（F6 辅助瞄准 / F7 压枪）。"""
+        return
 
     def _refresh_run_state(self) -> None:
         if self.core is None:
             self.run_bar.set_state('idle')
-            return
-        paused = bool(self.core.if_paused)
-        self._last_paused = paused
-        self.run_bar.set_state('paused' if paused else 'running')
+        else:
+            self.run_bar.set_state('running')
 
     def _poll_fps(self) -> None:
-        # 压枪识别状态（调试显示）：4Hz 跟 FPS 一起刷
-        try:
-            text = self.recoil_module.status_text() if self.recoil_module is not None else ''
-            self.run_bar.set_recoil(text)
-        except Exception:
-            pass
+        # 各模块状态槽（4Hz 跟 FPS 一起刷）：模块自己产出显示内容
+        hidden_cache: dict[int, set] = {}
+        for key, module in self._status_modules.items():
+            try:
+                values = module.status_values()
+                text = str(values.get(key, '') or '')
+            except Exception:
+                text = ''
+            self.run_bar.set_status(key, text)
+            # 模块说这把枪没有充能这类特殊状态 → 槽位直接不显示（不摆空项）
+            mid = id(module)
+            if mid not in hidden_cache:
+                hidden_fn = getattr(module, 'status_hidden', None)
+                try:
+                    hidden_cache[mid] = set(hidden_fn()) if callable(hidden_fn) else set()
+                except Exception:
+                    hidden_cache[mid] = set()
+            self.run_bar.set_slot_visible(key, key not in hidden_cache[mid])
+        # 每张模块卡片单独亮运行点：辅瞄 = 流水线在跑且 F6 开；
+        # 独立段（识别/压枪）= 模块自己的 is_running()；其余 = 流水线在跑
+        aim_module = self._aim_module()
+        for mid, group_key in self._module_groups.items():
+            module = self._status_module_objs.get(mid)
+            if aim_module is not None and mid == id(aim_module):
+                running = self.core is not None and self._aim_enabled
+            elif module is not None and callable(getattr(module, 'is_running', None)):
+                running = bool(module.is_running())
+            elif self.recoil_module is not None and mid == id(self.recoil_module):
+                running = self._recoil_thread_running()
+            else:
+                running = self.core is not None
+            self.run_bar.set_group_running(group_key, running)
         if self.core is None:
             self.run_bar.set_fps('0')
             return
         self.run_bar.set_fps(self.fps_sink.value)
-        paused = bool(self.core.if_paused)
-        if paused != self._last_paused:  # 视频流结束等情况会自动暂停
-            self._refresh_run_state()
+
+    def _recoil_thread_running(self) -> bool:
+        """压枪回放线程是否在跑（引擎自驱；取不到属性时退回 F7 开关状态）。"""
+        engine = getattr(self.recoil_module, '_recoil', None)
+        if engine is not None and hasattr(engine, 'running'):
+            return bool(engine.running)
+        return self._recoil_enabled
 
     # ------------------------------------------------------------ 热键
     def _typing_in_field(self) -> bool:
@@ -659,9 +775,55 @@ class Controller(QObject):
         """按下不处理：系统按键重复会连发 press，只认 release。"""
 
     def _on_key_release(self, key) -> None:
-        """F6 = 暂停 / 继续（唯一的运行热键；启动后默认暂停，按 F6 开始）。"""
-        if key == keyboard.Key.f6:
-            self.bridge.hotkey.emit('pause')
+        """F6 = 辅助瞄准 开/关，F7 = 压枪 开/关（键位在「程序设置」页可改）。"""
+        if self._key_matches(key, self._hotkeys.get('aim', 'f6')):
+            self.set_aim_enabled(not self._aim_enabled)
+        elif self._key_matches(key, self._hotkeys.get('recoil', 'f7')):
+            self.set_recoil_enabled(not self._recoil_enabled)
+
+    @staticmethod
+    def _key_matches(key, name: str) -> bool:
+        if not name:
+            return False
+        if isinstance(key, keyboard.Key):
+            return key.name == name
+        if isinstance(key, keyboard.KeyCode):
+            return (key.char or '').lower() == name
+        return False
+
+    def apply_loaded_hotkeys(self, hotkeys) -> None:
+        """启动时从设置回填键位（页面按钮显示与实际热键一致）。"""
+        if not isinstance(hotkeys, dict):
+            return
+        for action in ('aim', 'recoil'):
+            name = str(hotkeys.get(action, '')).strip().lower()
+            if name:
+                self._hotkeys[action] = name
+                self.panel.set_app_hotkey(action, name)
+
+    def _on_app_hotkey_changed(self, action: str, name: str) -> None:
+        self._hotkeys[action] = name
+        self._schedule_save()
+
+    def set_aim_enabled(self, on: bool) -> None:
+        """F6 运行期开关：关掉后按住左键也不辅助瞄准。"""
+        self._aim_enabled = bool(on)
+        module = self._aim_module()
+        if module is not None:
+            module.aim_switch_on = self._aim_enabled   # 卡片「辅助状态」槽显示
+        self._apply_aim_state()
+        print(f'辅助瞄准: {"开启" if on else "暂停"}')
+
+    def set_recoil_enabled(self, on: bool) -> None:
+        """F7 运行期开关：热启停压枪回放线程。"""
+        self._recoil_enabled = bool(on)
+        module = self.recoil_module
+        if module is not None and hasattr(module, 'set_enabled'):
+            try:
+                module.set_enabled(self._recoil_enabled)
+            except Exception as e:
+                print(f'压枪开关失败: {e}')
+        print(f'压枪: {"开启" if on else "暂停"}')
 
     def _on_click(self, x: int, y: int, button, pressed: bool) -> None:
         if button == mouse.Button.left:
@@ -674,7 +836,7 @@ class Controller(QObject):
             self.toggle_pause()
 
     def _on_aim_hold(self, pressed: bool, x: int, y: int) -> None:
-        if self.core is None or self.core.if_paused:
+        if self.core is None:
             return
         if self._point_in_window(x, y):
             # 点在我们自己的界面上：那是 UI 操作，不算「按住瞄准」
@@ -699,12 +861,24 @@ class Controller(QObject):
         ev = self._aim_events
         print(f'瞄准开关: 左键按下 {ev["press"]} 次 / 抬起 {ev["release"]} 次 / '
               f'落在界面被拦 {ev["blocked"]} 次')
+        self._status_modules = {}
+        self._status_module_objs = {}
+        try:
+            self.run_bar.clear_status_groups()
+        except Exception:
+            pass
         try:
             if self.recoil_module is not None:
                 self.recoil_module.on_exit()
         except Exception:
             pass
         self.recoil_module = None
+        try:
+            if self.recognition_module is not None:
+                self.recognition_module.on_exit()
+        except Exception:
+            pass
+        self.recognition_module = None
         try:
             if self.core is not None:
                 self.core.on_exit()
@@ -729,3 +903,13 @@ class Controller(QObject):
         app = QApplication.instance()
         if app is not None:
             app.quit()
+
+    def _on_pipeline_stopped(self) -> None:
+        """流水线手动停止：界面回到待机（程序不退出）。"""
+        self.flush_settings()
+        self.panel.set_all_states('idle')
+        try:
+            self.run_bar.clear_status_groups()
+        except Exception:
+            pass
+        self._refresh_run_state()
