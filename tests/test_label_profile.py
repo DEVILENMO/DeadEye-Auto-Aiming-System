@@ -17,11 +17,11 @@ from deadeye.detection_module.postprocess import filter_by_class
 # ---------------------------------------------------------------- 档案键
 
 @pytest.mark.parametrize('path,expected', [
-    ('weights/apex_v11s_320.onnx', 'apex_v11s_320'),
-    ('apex_v11s_320.onnx', 'apex_v11s_320'),
-    ('weights/apex_v11s_320.fp16.onnx', 'apex_v11s_320'),
-    ('weights/apex_v11s_320.fp16.engine', 'apex_v11s_320'),
-    ('D:/APEX/apex_v26s_320.onnx', 'apex_v26s_320'),
+    ('weights/best.onnx', 'best'),
+    ('best.onnx', 'best'),
+    ('weights/best.fp16.onnx', 'best'),
+    ('weights/best.fp16.engine', 'best'),
+    ('D:/models/v11s_320.onnx', 'v11s_320'),
     ('best.pt', 'best'),
     ('', ''),
 ])

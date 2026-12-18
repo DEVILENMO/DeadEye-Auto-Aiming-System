@@ -22,6 +22,8 @@ class Target:
         self.kf = BoxKalmanFilter((x1 + x2) * 0.5, (y1 + y2) * 0.5, x2 - x1, y2 - y1)
         self.left_top = left_top
         self.right_bottom = right_bottom
+        self.raw_left_top = left_top
+        self.raw_right_bottom = right_bottom
         self.hits = 1
         self.missed_frames = 0
         self.update_time = 0
@@ -36,6 +38,8 @@ class Target:
         """命中帧：KF 修正，missed_frames 清零、hits +1。"""
         x1, y1 = left_top
         x2, y2 = right_bottom
+        self.raw_left_top = left_top
+        self.raw_right_bottom = right_bottom
         cx, cy, w, h = self.kf.update((x1 + x2) * 0.5, (y1 + y2) * 0.5, x2 - x1, y2 - y1)
         self._sync_box(cx, cy, w, h)
         self.missed_frames = 0
@@ -65,15 +69,23 @@ class ExecutionModule:
     """
     执行模块：检测+追踪完成后，对当前帧与目标列表做后续动作（鼠标、写视频、电压输出等）。
     """
-
     def update_targets(self, image, target_list: list[Target]) -> None:
         raise NotImplementedError('Subclass must implement this method.')
 
     @staticmethod
-    def calculate_view_range_start_pos(view_range) -> tuple[int, int]:
-        screen_width, screen_height = pyautogui.size()
-        left_top_x = int(screen_width / 2 - view_range[0] / 2)
-        left_top_y = int(screen_height / 2 - view_range[1] / 2)
+    def calculate_view_range_start_pos(view_range, monitor_origin=(0, 0),
+                                       monitor_size=None) -> tuple[int, int]:
+        """视图左上角在虚拟屏幕坐标的位置（默认主屏中心）。
+
+        monitor_origin: 所选显示器左上角；monitor_size: 其宽高（缺省取主屏）。
+        """
+        if monitor_size is not None:
+            screen_width, screen_height = monitor_size
+        else:
+            screen_width, screen_height = pyautogui.size()
+        origin_x, origin_y = monitor_origin
+        left_top_x = int(origin_x + screen_width / 2 - view_range[0] / 2)
+        left_top_y = int(origin_y + screen_height / 2 - view_range[1] / 2)
         return left_top_x, left_top_y
 
     def on_exit(self):
@@ -161,9 +173,10 @@ class MouseControlModule:
                 pass
 
 
+    def on_exit(self):
+        pass
+
+
 class BaseCamera:
     def get_image(self):
         raise NotImplementedError('Subclass must implement this method.')
-
-    def on_exit(self):
-        pass

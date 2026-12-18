@@ -9,7 +9,7 @@ TRT 11 起精度跟随模型：FP16 引擎自动优先使用旁侧的 ``<stem>.f
 用法示例：
     python tools/convert_fp16.py weights/                # 先转 FP16 ONNX（一次性）
     python tools/build_engines.py weights/               # 全部构建（FP16 引擎）
-    python tools/build_engines.py weights/apex_v11s_320.onnx --fp32
+    python tools/build_engines.py weights/best.onnx --fp32
     python tools/build_engines.py weights/ --force       # 忽略缓存重建
 """
 import argparse

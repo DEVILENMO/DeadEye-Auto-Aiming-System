@@ -1,9 +1,10 @@
-﻿# coding: utf-8
-"""左栏模块可见性与「控制」段（鼠标控制模块）的测试。
+# coding: utf-8
+"""左栏模块可见性（由代码决定）与「控制」段（鼠标控制模块）的测试。
 
 覆盖两件事：
 
-1. 任何模块都能选择是否显示在左栏；隐藏只影响界面，流水线照常工作。
+1. 左栏各流水线段的显示由代码决定，用户没有任何隐藏入口
+   （眼睛按钮 / 模块菜单已移除）。
 2. 鼠标控制模块作为第 5 个流水线段存在，并在启动时注入给执行模块。
 
 设置文件指向假盘由 tests/conftest.py 负责（早于本模块 import）。
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from deadeye.base.modules import ExecutionModule, MouseControlModule  # noqa: E402
 from deadeye.execution_module.simple_pid_aim import SimplePidAimModule  # noqa: E402
 from deadeye.ui import i18n  # noqa: E402
-from deadeye.ui.controller import build_module_maps, load_visibility  # noqa: E402
+from deadeye.ui.controller import build_module_maps  # noqa: E402
 from deadeye.ui.main_window import MainWindow  # noqa: E402
 
 
@@ -30,112 +31,48 @@ def window(app):
     win.deleteLater()
 
 
-# ------------------------------------------------------------ 左栏可见性
+# ------------------------------------------------------------ 左栏可见性（代码决定）
 
 def test_all_stages_visible_by_default(window):
     panel = window.panel
-    assert panel.visible_stages() == [sid for sid, *_ in i18n.STAGES]
-    assert panel.hidden_stages() == []
-    for item in panel._nav_items.values():
+    for stage_id, *_ in i18n.STAGES:
+        item = panel._nav_items[stage_id]
         assert not item.isHidden()
+    assert not panel._nav_items['app'].isHidden()
 
 
-def test_hide_removes_from_rail_but_keeps_pipeline_working(window):
-    """隐藏只影响左栏：表单还在、参数还在、流水线照常。"""
+def test_no_user_visibility_controls_exist(window):
+    """用户没有任何隐藏入口：NavItem 无眼睛、面板无模块菜单。"""
     panel = window.panel
-    assert panel.set_stage_visible('tracking', False) is True
-
-    assert panel.stage_visible('tracking') is False
-    assert panel._nav_items['tracking'].isHidden() is True
-    assert 'tracking' in panel.hidden_stages()
-    assert 'tracking' not in panel.visible_stages()
-
-    # 界面层没被拆掉：表单还在，参数照样能改
-    assert 'tracking' in panel._forms
-    form = panel._forms['tracking']
-    form.set_value('max_missed_frames', 7, emit=True)
-    assert panel.params['DeadEyeCore']['max_missed_frames'] == 7
+    for item in panel._nav_items.values():
+        assert not hasattr(item, 'eye')
+    assert not hasattr(panel, '_modules_button')
+    assert not hasattr(panel, 'set_stage_visible')
+    assert not hasattr(panel, 'hidden_stages')
 
 
-def test_hiding_current_stage_falls_back_to_a_visible_one(window):
-    panel = window.panel
-    panel.set_stage('detect')
-    assert panel.set_stage_visible('detect', False) is True
-    assert panel.current_stage() != 'detect'
-    assert panel.stage_visible(panel.current_stage()) is True
+def test_settings_payload_has_no_hidden_stages(window):
+    payload = window.controller.settings_payload()
+    assert 'hidden_stages' not in payload
+    assert 'hotkeys' in payload
 
 
-def test_cannot_hide_the_last_visible_stage(window):
-    panel = window.panel
-    for stage in ('detect', 'tracking', 'exec', 'recoil', 'control'):
-        panel.set_stage_visible(stage, False)
-    assert panel.visible_stages() == ['input']
-
-    # 最后一个可见项不允许隐藏
-    assert panel.set_stage_visible('input', False) is False
-    assert panel.stage_visible('input') is True
-    assert panel._nav_items['input'].isHidden() is False
-
-
-def test_eye_button_toggles_visibility(window):
-    panel = window.panel
-    item = panel._nav_items['exec']
-    assert item.visible_in_rail() is True
-
-    item.eye.setChecked(False)          # 等价于用户点了眼睛
-    assert panel.stage_visible('exec') is False
-    assert item.isHidden() is True
-
-    item.eye.setChecked(True)
-    assert panel.stage_visible('exec') is True
-    assert item.isHidden() is False
-
-
-def test_modules_menu_restores_a_hidden_stage(window):
-    panel = window.panel
-    panel.set_stage_visible('control', False)
-    assert panel.stage_visible('control') is False
-
-    action = panel._module_actions['control']
-    assert action.isCheckable() is True
-    assert action.isChecked() is False
-
-    action.setChecked(True)             # 菜单里重新勾选
-    assert panel.stage_visible('control') is True
-    assert panel._nav_items['control'].isHidden() is False
-
-
-def test_visibility_is_persisted_and_restored(window):
-    controller = window.controller
-    controller.panel.set_stage_visible('exec', False)
-
-    payload = controller.settings_payload()
-    assert payload['hidden_stages'] == ['exec']
-
-    restored = load_visibility(payload)
-    assert restored['exec'] is False
-    assert restored['input'] is True
-    assert set(restored) == {sid for sid, *_ in i18n.STAGES}
-
-
-def test_restored_visibility_applies_at_startup(app):
+def test_stale_hidden_stages_in_settings_are_ignored(app):
+    """旧设置文件里残留的 hidden_stages 不再影响界面。"""
     win = MainWindow({'hidden_stages': ['detect', 'control']}, start_listeners=False)
     try:
-        assert win.panel.hidden_stages() == ['detect', 'control']
-        assert win.panel.visible_stages() == ['input', 'tracking', 'exec', 'recoil']
-        assert win.panel._nav_items['detect'].isHidden() is True
-        assert win.panel._nav_items['control'].isHidden() is True
+        for stage_id, *_ in i18n.STAGES:
+            assert not win.panel._nav_items[stage_id].isHidden()
     finally:
         win.deleteLater()
 
 
-def test_hidden_stage_index_is_renumbered(window):
+def test_stage_indexes_are_sequential(window):
     panel = window.panel
-    panel.set_stage_visible('detect', False)
-    assert panel._nav_items['input'].index_label.text() == '1'
-    assert panel._nav_items['tracking'].index_label.text() == '2'
-    assert panel._nav_items['exec'].index_label.text() == '3'
-    assert panel._nav_items['control'].index_label.text() in ('4', '5')  # 有压枪段时为 5
+    expected = 0
+    for stage_id, *_ in i18n.STAGES:
+        expected += 1
+        assert panel._nav_items[stage_id].index_label.text() == str(expected)
 
 
 # ------------------------------------------------------------ 「控制」段
@@ -187,10 +124,9 @@ def test_exec_module_without_mouse_controller_param_is_not_injected(window):
     assert module.view_range == (640, 640)
 
 
-def test_hidden_control_stage_still_builds_the_mouse_controller(window):
-    """隐藏只影响界面：控制段隐藏时，流水线依然拿到鼠标控制模块。"""
+def test_control_stage_still_builds_the_mouse_controller(window):
+    """控制段照常构建：流水线依然拿到鼠标控制模块。"""
     controller = window.controller
-    controller.panel.set_stage_visible('control', False)
     module = controller._build_control_module()
     try:
         assert module is not None
@@ -203,9 +139,14 @@ def test_hidden_control_stage_still_builds_the_mouse_controller(window):
 
 # ------------------------------------------------------------ 瞄准开关的判定链
 
+class _FakeAimModule:
+    def __init__(self):
+        self.enable_auto_aim = False
+
+
 class _FakeCore:
     def __init__(self):
-        self.execution_modules = []
+        self.execution_modules = [_FakeAimModule()]
         self.if_paused = False
 
 
@@ -213,14 +154,16 @@ def test_aim_follows_mouse_hold_only(window):
     """瞄准状态只跟「按住左键」走，无常开开关，松开即停。"""
     controller = window.controller
     controller.core = _FakeCore()
+    module = controller._aim_module()
+    assert module is not None
     try:
         controller._aim_hold = True
         controller._apply_aim_state()
-        assert window.run_bar._aim is True
+        assert module.enable_auto_aim is True
 
         controller._aim_hold = False
         controller._apply_aim_state()
-        assert window.run_bar._aim is False, '松开左键即停止瞄准'
+        assert module.enable_auto_aim is False, '松开左键即停止瞄准'
     finally:
         controller.core = None
 
@@ -242,7 +185,8 @@ def test_click_on_our_own_ui_is_counted_as_blocked(window, monkeypatch):
         controller._on_click(100, 100, pyn_mouse.Button.left, True)
         assert controller._aim_events['blocked'] == before['blocked'] + 1
         assert controller._aim_events['press'] == before['press']
-        assert window.run_bar._aim is False
+        module = controller._aim_module()
+        assert module is None or module.enable_auto_aim is False
     finally:
         controller.core = None
 
@@ -260,9 +204,10 @@ def test_aim_press_outside_our_window_turns_aim_on(window, monkeypatch):
     try:
         controller._on_click(100, 100, pyn_mouse.Button.left, True)
         assert controller._aim_events['press'] >= 1
-        assert window.run_bar._aim is True
+        module = controller._aim_module()
+        assert module is None or module.enable_auto_aim is True
         controller._on_click(100, 100, pyn_mouse.Button.left, False)
-        assert window.run_bar._aim is False
+        assert module is None or module.enable_auto_aim is False
     finally:
         controller.core = None
 

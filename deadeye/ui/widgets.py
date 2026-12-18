@@ -7,18 +7,42 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QSlider,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from deadeye.ui import theme
+from deadeye.ui import i18n, theme
+
+
+class GuardedSpinBox(QSpinBox):
+    """禁用滚轮调节的 QSpinBox：滚轮事件一律交还外层滚动区。"""
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class GuardedDoubleSpinBox(QDoubleSpinBox):
+    """禁用滚轮调节的 QDoubleSpinBox：滚轮事件一律交还外层滚动区。"""
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class GuardedSlider(QSlider):
+    """禁用滚轮调节的 QSlider：滚轮事件一律交还外层滚动区。"""
+
+    def wheelEvent(self, event):
+        event.ignore()
 
 _DOT_COLORS = {
     'idle': 'border_strong',
@@ -133,10 +157,12 @@ class StatusDot(QWidget):
 
 
 class NavItem(QFrame):
-    """左栏的一个流水线阶段：序号 + 阶段名 + 当前模块 + 状态点 + 可见性开关。"""
+    """左栏的一个流水线阶段：序号 + 阶段名 + 当前模块 + 状态点。
+
+    显隐由代码决定（模块存在与否），不再提供用户开关。
+    """
 
     clicked = Signal(str)
-    visibilityToggled = Signal(str, bool)
 
     def __init__(self, stage_id: str, index: int, parent: QWidget | None = None):
         super().__init__(parent)
@@ -144,7 +170,6 @@ class NavItem(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._stage_id = stage_id
-        self._syncing_eye = False
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 8, 8, 8)
@@ -168,14 +193,9 @@ class NavItem(QFrame):
 
         self.dot = StatusDot()
 
-        self.eye = EyeButton()
-        self.eye.setToolTip('')
-        self.eye.toggled.connect(self._on_eye_toggled)
-
         layout.addWidget(self.index_label)
         layout.addLayout(text_col, 1)
         layout.addWidget(self.dot, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.eye, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.setProperty('selected', 'false')
 
@@ -197,25 +217,217 @@ class NavItem(QFrame):
         self.dot.set_state(state)
         self.setToolTip(tooltip)
 
-    # ------------------------------------------------------------ 可见性
-    def set_visible_in_rail(self, visible: bool) -> None:
-        """同步眼睛状态（程序化设置不触发信号）。"""
-        self._syncing_eye = True
-        self.eye.setChecked(bool(visible))
-        self._syncing_eye = False
-
-    def visible_in_rail(self) -> bool:
-        return self.eye.isChecked()
-
-    def set_eye_tooltip(self, text: str) -> None:
-        self.eye.setToolTip(text)
-
-    def _on_eye_toggled(self, checked: bool) -> None:
-        if self._syncing_eye:
-            return
-        self.visibilityToggled.emit(self._stage_id, bool(checked))
-
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit(self._stage_id)
         super().mousePressEvent(event)
+
+
+class TargetSizePreviewOverlay(QWidget):
+    """主窗口中心的最小目标尺寸 1:1 实时预览浮层（3 秒自动消失，鼠标穿透）。"""
+
+    PREVIEW_DURATION_MS = 3000
+    BODY_WIDTH_RATIO = 0.5
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        self._size_px = 0.0
+        self._title = ''
+        self._lang = 'zh'
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(self.PREVIEW_DURATION_MS)
+        self._timer.timeout.connect(self.hide)
+
+        theme.bus.changed.connect(self.update)
+        self.hide()
+
+    def preview_box_logical_size(self) -> tuple[float, float]:
+        """按设备像素比换算成 1:1 屏幕物理像素对应的逻辑宽高（以高度为基准，站姿宽约高的一半）。"""
+        if self._size_px <= 0.0:
+            return (0.0, 0.0)
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        box_h = max(8.0, self._size_px / dpr)
+        box_w = max(4.0, box_h * self.BODY_WIDTH_RATIO)
+        return (box_w, box_h)
+
+    def show_preview(
+        self,
+        size_px: float,
+        title: str = '',
+        lang: str = 'zh',
+        duration_ms: int = PREVIEW_DURATION_MS,
+    ) -> None:
+        self._size_px = max(0.0, float(size_px))
+        self._title = str(title or '')
+        self._lang = lang if lang in ('zh', 'en') else 'zh'
+
+        if self._size_px <= 0.0:
+            card_w, card_h = 280, 112
+        else:
+            box_w, box_h = self.preview_box_logical_size()
+            card_w = max(300, int(round(box_w)) + 140)
+            card_h = max(180, int(round(box_h)) + 96)
+
+        parent = self.parentWidget()
+        if parent is not None:
+            card_w = min(card_w, max(200, parent.width() - 24))
+            card_h = min(card_h, max(120, parent.height() - 24))
+
+        self.resize(card_w, card_h)
+        self.recenter()
+        self.show()
+        self.raise_()
+        self.update()
+        self._timer.start(max(1, int(duration_ms)))
+
+    def recenter(self) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        x = max(0, (parent.width() - self.width()) // 2)
+        y = max(0, (parent.height() - self.height()) // 2)
+        self.move(x, y)
+
+    def paintEvent(self, event):
+        tokens = theme.current_tokens()
+        w = float(self.width())
+        h = float(self.height())
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        bg = QColor(tokens['panel'])
+        bg.setAlpha(238)
+        border = QColor(tokens['border_strong'])
+        painter.setBrush(bg)
+        painter.setPen(QPen(border, 1.0))
+        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 12.0, 12.0)
+
+        # 顶部标题
+        title_font = QFont(self.font())
+        title_font.setPointSize(10)
+        title_font.setBold(True)
+        painter.setFont(title_font)
+        painter.setPen(QColor(tokens['text']))
+        if self._size_px <= 0.0:
+            off_label = i18n.t(self._lang, 'size_preview_off')
+            header = f'{self._title} · {off_label}' if self._title else off_label
+        else:
+            val_txt = f'{self._size_px:g} px'
+            header = f'{self._title} · {val_txt}' if self._title else val_txt
+        painter.drawText(QRectF(14.0, 10.0, w - 28.0, 22.0), Qt.AlignmentFlag.AlignCenter, header)
+
+        if self._size_px <= 0.0:
+            hint_font = QFont(self.font())
+            hint_font.setPointSize(9)
+            painter.setFont(hint_font)
+            painter.setPen(QColor(tokens['text_muted']))
+            painter.drawText(
+                QRectF(14.0, 40.0, w - 28.0, h - 52.0),
+                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                i18n.t(self._lang, 'size_preview_off_hint'),
+            )
+            return
+
+        # 舞台区域：居中绘制 1:1 框 + 站姿小人（右侧留白放高度标尺）
+        stage_top = 40.0
+        stage_bottom = h - 38.0
+        stage_w = max(24.0, w - 110.0)
+        stage_h = max(24.0, stage_bottom - stage_top)
+        box_w, box_h = self.preview_box_logical_size()
+        scale = min(1.0, stage_w / box_w, stage_h / box_h)
+        draw_w = box_w * scale
+        draw_h = box_h * scale
+        bx = (w - draw_w) * 0.5
+        by = stage_top + (stage_h - draw_h) * 0.5
+        box_rect = QRectF(bx, by, draw_w, draw_h)
+
+        accent = QColor(tokens['accent'])
+        fill = QColor(accent)
+        fill.setAlpha(20)
+        dashed = QColor(accent)
+        dashed.setAlpha(160)
+        painter.setBrush(fill)
+        painter.setPen(QPen(dashed, 1.0, Qt.PenStyle.DashLine))
+        painter.drawRect(box_rect)
+
+        # 四角实线角标
+        corner = min(8.0, draw_w * 0.28, draw_h * 0.28)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(accent, 2.0))
+        painter.drawLine(QPointF(bx, by), QPointF(bx + corner, by))
+        painter.drawLine(QPointF(bx, by), QPointF(bx, by + corner))
+        painter.drawLine(QPointF(bx + draw_w - corner, by), QPointF(bx + draw_w, by))
+        painter.drawLine(QPointF(bx + draw_w, by), QPointF(bx + draw_w, by + corner))
+        painter.drawLine(QPointF(bx, by + draw_h - corner), QPointF(bx, by + draw_h))
+        painter.drawLine(QPointF(bx, by + draw_h), QPointF(bx + corner, by + draw_h))
+        painter.drawLine(QPointF(bx + draw_w - corner, by + draw_h), QPointF(bx + draw_w, by + draw_h))
+        painter.drawLine(QPointF(bx + draw_w, by + draw_h - corner), QPointF(bx + draw_w, by + draw_h))
+
+        # 框内站姿小人剪影
+        sil_color = QColor(accent)
+        sil_color.setAlpha(190)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(sil_color)
+
+        head_rx = max(1.2, draw_w * 0.14)
+        head_ry = max(1.2, draw_h * 0.08)
+        head_cy = by + draw_h * 0.10
+        painter.drawEllipse(QPointF(bx + draw_w * 0.50, head_cy), head_rx, head_ry)
+
+        body = QPainterPath()
+        body.moveTo(bx + draw_w * 0.42, by + draw_h * 0.19)
+        body.lineTo(bx + draw_w * 0.58, by + draw_h * 0.19)
+        body.lineTo(bx + draw_w * 0.86, by + draw_h * 0.25)
+        body.lineTo(bx + draw_w * 0.94, by + draw_h * 0.50)
+        body.lineTo(bx + draw_w * 0.81, by + draw_h * 0.51)
+        body.lineTo(bx + draw_w * 0.72, by + draw_h * 0.31)
+        body.lineTo(bx + draw_w * 0.67, by + draw_h * 0.56)
+        body.lineTo(bx + draw_w * 0.73, by + draw_h * 0.98)
+        body.lineTo(bx + draw_w * 0.55, by + draw_h * 0.98)
+        body.lineTo(bx + draw_w * 0.50, by + draw_h * 0.62)
+        body.lineTo(bx + draw_w * 0.45, by + draw_h * 0.98)
+        body.lineTo(bx + draw_w * 0.27, by + draw_h * 0.98)
+        body.lineTo(bx + draw_w * 0.33, by + draw_h * 0.56)
+        body.lineTo(bx + draw_w * 0.28, by + draw_h * 0.31)
+        body.lineTo(bx + draw_w * 0.19, by + draw_h * 0.51)
+        body.lineTo(bx + draw_w * 0.06, by + draw_h * 0.50)
+        body.lineTo(bx + draw_w * 0.14, by + draw_h * 0.25)
+        body.closeSubpath()
+        painter.drawPath(body)
+
+        # 框右侧垂直高度标尺
+        ruler_x = bx + draw_w + 10.0
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(accent, 1.2))
+        painter.drawLine(QPointF(ruler_x, by), QPointF(ruler_x, by + draw_h))
+        painter.drawLine(QPointF(ruler_x - 3.0, by), QPointF(ruler_x + 3.0, by))
+        painter.drawLine(QPointF(ruler_x - 3.0, by + draw_h), QPointF(ruler_x + 3.0, by + draw_h))
+
+        ruler_font = QFont(self.font())
+        ruler_font.setPointSize(8)
+        ruler_font.setBold(True)
+        painter.setFont(ruler_font)
+        painter.drawText(
+            QRectF(ruler_x + 6.0, by + draw_h * 0.5 - 10.0, max(36.0, w - ruler_x - 10.0), 20.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            f'{self._size_px:g}px',
+        )
+
+        # 底部像素尺寸说明
+        info_font = QFont(self.font())
+        info_font.setPointSize(8)
+        painter.setFont(info_font)
+        painter.setPen(QColor(tokens['text_muted']))
+        dim_text = i18n.t(
+            self._lang,
+            'size_preview_dim_fmt',
+            h=f'{self._size_px:g}',
+        )
+        painter.drawText(QRectF(12.0, h - 28.0, w - 24.0, 20.0), Qt.AlignmentFlag.AlignCenter, dim_text)

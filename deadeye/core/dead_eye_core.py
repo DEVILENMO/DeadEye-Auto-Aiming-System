@@ -7,27 +7,13 @@ DeadEye 核心流水线：相机线程 -> 检测线程 -> 追踪/执行线程。
 参数（匹配 IoU 门控 / 漏检保留帧数 / 确认命中帧数）可通过构造函数或
 ConfigurableMixin 表单配置。
 """
+import ctypes
 import threading
 import time
 
 from deadeye.base.configurable import ConfigurableMixin
 from deadeye.base.modules import BaseCamera, DetectModule, ExecutionModule
 from deadeye.core.target_tracker import TargetTracker
-
-try:
-    import ctypes
-    _user32 = ctypes.windll.user32
-
-    def _mouse_buttons_down() -> tuple[bool, bool]:
-        """(左键按住, 右键按住)：检测分档用；取不到时保守返回全速。"""
-        try:
-            return (bool(_user32.GetAsyncKeyState(0x01) & 0x8000),
-                    bool(_user32.GetAsyncKeyState(0x02) & 0x8000))
-        except Exception:
-            return True, True
-except Exception:  # 非 Windows：恒为全速档
-    def _mouse_buttons_down() -> tuple[bool, bool]:
-        return True, True
 
 
 class DeadEyeCore(ConfigurableMixin):
@@ -36,8 +22,7 @@ class DeadEyeCore(ConfigurableMixin):
         cls.register_float('match_iou_threshold', 0.3, label='匹配 IoU 门控', min_value=0.05, max_value=0.95, step=0.05)
         cls.register_int('max_missed_frames', 5, label='漏检保留帧数', min_value=0, max_value=60, step=1)
         cls.register_int('min_hits_to_confirm', 1, label='确认命中帧数', min_value=1, max_value=10, step=1)
-        cls.register_int('inference_fps_limit', 120, label='AI帧率上限(0=不限)', min_value=0, max_value=600, step=10)
-        cls.register_float('aim_idle_fps', 5.0, label='空闲检测帧率(无按键时)', min_value=0.0, max_value=60.0, step=1.0)
+        cls.register_int('inference_fps_limit', 100, label='AI帧率上限(0=不限)', min_value=0, max_value=600, step=10)
         cls.register_bool('verbose', False, label='逐帧检测调试打印')
 
     def __init__(
@@ -50,13 +35,13 @@ class DeadEyeCore(ConfigurableMixin):
         match_iou_threshold: float = 0.3,
         max_missed_frames: int = 5,
         min_hits_to_confirm: int = 1,
-        inference_fps_limit: int = 120,
-        aim_idle_fps: float = 5.0,
+        inference_fps_limit: int = 100,
         verbose: bool = False,
     ):
         print('Initing DeadEye core system...')
-        self.if_paused = True
-        print('System is set to paused state while initing.')
+        # 启动即全速运行（旧版默认暂停，而界面已移除全局暂停入口，
+        # 相机线程会永远阻塞在 program_continued 上 → FPS 恒为 0）
+        self.if_paused = False
 
         self.verbose = verbose  # 逐帧调试打印开关（高帧率下建议关闭）
         self.detect_module = detect_module
@@ -67,12 +52,13 @@ class DeadEyeCore(ConfigurableMixin):
         self.inference_fps_limit = max(0, int(inference_fps_limit))
         self._min_infer_interval = (1.0 / self.inference_fps_limit) if self.inference_fps_limit > 0 else 0.0
         self._last_infer_t = 0.0
-
-        # 空闲分档：无左/右键时检测降到低速（帧率 0 = 关闭分档恒全速）。
-        # 按住左键（开火）或右键（ADS 预瞄）立即回全速——按下瞬间手里已有
-        # 最近一次低速档的观测，速度估计连续，无启动延迟。
-        self.aim_idle_fps = max(0.0, float(aim_idle_fps))
-        self._min_idle_interval = (1.0 / self.aim_idle_fps) if self.aim_idle_fps > 0 else 0.0
+        self._timer_period_set = False
+        try:
+            if hasattr(ctypes, 'windll') and hasattr(ctypes.windll, 'winmm'):
+                if ctypes.windll.winmm.timeBeginPeriod(1) == 0:
+                    self._timer_period_set = True
+        except Exception:
+            pass
 
         self.tracker = tracker or TargetTracker(
             match_iou_threshold=match_iou_threshold,
@@ -89,7 +75,8 @@ class DeadEyeCore(ConfigurableMixin):
 
         self._last_frame_for_output = None
 
-        self.program_continued = threading.Semaphore(0)
+        # 预放 2 个令牌：相机线程 + 一次冗余，保证 acquire 立即通过
+        self.program_continued = threading.Semaphore(2)
         self.update_image = threading.Semaphore(0)
         self.image_updated = threading.Semaphore(0)
         self.target_updated = threading.Semaphore(0)
@@ -115,6 +102,12 @@ class DeadEyeCore(ConfigurableMixin):
         if not self.if_paused:
             self.switch_pause_state()
         time.sleep(1)
+        if self._timer_period_set:
+            try:
+                ctypes.windll.winmm.timeEndPeriod(1)
+            except Exception:
+                pass
+            self._timer_period_set = False
         if hasattr(self.camera, 'on_exit'):
             self.camera.on_exit()
         for m in self.execution_modules:
@@ -129,61 +122,62 @@ class DeadEyeCore(ConfigurableMixin):
             self.program_continued.release(2)
         return self.if_paused
 
+    def _wait_for_infer_slot(self) -> None:
+        """先限速等待下一个推理节拍，再请求抓图，确保拿到最新画面。"""
+        if self._min_infer_interval <= 0 or self._last_infer_t <= 0:
+            return
+        deadline = self._last_infer_t + self._min_infer_interval
+        rem = deadline - time.perf_counter()
+        if rem > 0.002:
+            time.sleep(rem - 0.0015)
+        while not self.if_paused and time.perf_counter() < deadline:
+            pass
+
     def camera_thread(self):
         while 1:
             self.program_continued.acquire()
             self.fps_timer = time.time()
-            while 1:
-                if not self.if_paused:
-                    t0 = time.time()
-                    image = self.camera.get_image()
-                    if image is None:
-                        if getattr(self.camera, 'stream_exhausted', False):
-                            print('输入流已结束，自动暂停。')
-                            self.if_paused = True
-                            break
-                        # 无新帧时短暂让出 CPU，避免忙等抢占 GIL 饿死截屏回调线程
-                        time.sleep(0.001)
-                        continue
-
-                    self.image = image
-                    self.image_updated.release()
-                    self.image_update_time = time.time()
-                    if self.verbose:
-                        print(f'Screen shot time cost: {self.image_update_time - t0}s.')
-                    self.update_image.acquire()
-                else:
+            while not self.if_paused:
+                self.update_image.acquire()
+                if self.if_paused:
+                    self.update_image.release()  # 暂停时归还取帧令牌，恢复后无缝续跑
                     break
+                t0 = time.time()
+                image = None
+                while not self.if_paused:
+                    image = self.camera.get_image()
+                    if image is not None:
+                        break
+                    if getattr(self.camera, 'stream_exhausted', False):
+                        print('输入流已结束，自动暂停。')
+                        self.if_paused = True
+                        break
+                    # 无新帧时短暂让出 CPU，避免忙等抢占 GIL 饿死截屏回调线程
+                    time.sleep(0.001)
+                if image is None:
+                    if self.if_paused:
+                        self.update_image.release()
+                    break
+                self.image = image
+                self.image_update_time = time.time()
+                self.image_updated.release()
+                if self.verbose:
+                    print(f'Screen shot time cost: {self.image_update_time - t0}s.')
 
     def target_detector(self):
         while 1:
-            self.image_updated.acquire()
+            self._wait_for_infer_slot()
+            self.update_image.release()      # 通知相机线程：现在抓最新一帧
+            self.image_updated.acquire()     # 等待最新帧送达
+            self._last_infer_t = time.perf_counter()
             t0 = time.time()
-            image_update_time = self.image_update_time
             image = self.image
             self.image = None
-            self.update_image.release()
 
             if self.execution_modules and image is not None:
                 self._last_frame_for_output = image.copy()
             else:
                 self._last_frame_for_output = None
-
-            # 空闲分档：无左/右键且距上次检测不足空闲间隔 → 跳过本帧推理
-            # （帧已消费，相机继续推流；执行线程本 tick 不推进，无瞄准时无副作用）
-            if self._min_idle_interval > 0:
-                lmb, rmb = _mouse_buttons_down()
-                if not (lmb or rmb) and \
-                        time.perf_counter() - self._last_infer_t < self._min_idle_interval:
-                    continue
-
-            # 帧率限速：距上次推理不足一个间隔时 sleep 剩余时间（相机线程
-            # 此时阻塞在 update_image 上，采集被一并节流，GPU 得到空闲窗口）
-            if self._min_infer_interval > 0:
-                wait = self._min_infer_interval - (time.perf_counter() - self._last_infer_t)
-                if wait > 0:
-                    time.sleep(wait)
-            self._last_infer_t = time.perf_counter()
 
             self.new_target_list = self.detect_module.target_detect(image)
             self.target_updated.release()

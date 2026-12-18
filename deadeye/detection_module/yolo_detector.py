@@ -34,16 +34,23 @@ from deadeye.detection_module.preprocess import Letterboxer
 ULTRALYTICS_EXTS = ('.pt',)
 
 
+DEFAULT_MODEL_PATH = 'weights/best.pt'  # 相对仓库根目录
+
+
 def _default_model_path() -> str:
+    # engine 优先（TensorRT 最快），其次 fp16 onnx / 普通 onnx / pt
     candidates = [
-        paths.weights_path('apex_v11s_320.onnx'),
-        paths.weights_path('apex_v26s_320.onnx'),
-        paths.weights_path('best.pt'),
+        'weights/best.fp16.engine',
+        'weights/best.engine',
+        'weights/best.fp16.onnx',
+        'weights/best.onnx',
+        'weights/best.pt',
     ]
-    for path in candidates:
+    for rel in candidates:
+        path = rel if os.path.isabs(rel) else paths.repo_path(rel)
         if os.path.isfile(path):
-            return path
-    return ''
+            return rel
+    return DEFAULT_MODEL_PATH
 
 
 def _parse_class_names(raw: str) -> dict[int, str]:
@@ -69,7 +76,6 @@ class YoloDetector(DetectModule, ConfigurableMixin):
         cls.register_choice('device', 'auto', label='推理设备(ONNX)', choices=['auto', 'cuda', 'cpu'])
         cls.register_bool('use_tensorrt_ep', False, label='ONNX 走 TRT EP(实验)')
         cls.register_bool('use_cuda_graph', True, label='TRT 引擎 CUDA Graph')
-        cls.register_str('class_names', '', label='类别名覆盖(逗号分隔,可空)')
         cls.register_str('label_names', '', label='本模型标签名(逗号分隔)')
         cls.register_str('label_track', '', label='追踪标签(名称或下标,逗号分隔)')
         cls.register_json('model_labels', {}, label='各模型标签档案')
@@ -84,7 +90,6 @@ class YoloDetector(DetectModule, ConfigurableMixin):
         device: str = 'auto',
         use_tensorrt_ep: bool = False,
         use_cuda_graph: bool = True,
-        class_names: str = '',
         label_names: str = '',
         label_track: str = '',
         model_labels: dict | None = None,
@@ -110,8 +115,7 @@ class YoloDetector(DetectModule, ConfigurableMixin):
         self.label_track = str(label_track)
         self._track_ids: set[int] | None = None      # None = 全部标签都追踪
 
-        override_names = _parse_class_names(class_names)
-        self.load_model(model_path, override_names)
+        self.load_model(model_path)
 
     # -------------------------------------------------- 标签档案
 
@@ -130,7 +134,12 @@ class YoloDetector(DetectModule, ConfigurableMixin):
 
     # -------------------------------------------------- 模型加载
 
-    def load_model(self, model_path: str, override_names: dict[int, str] | None = None):
+    def load_model(self, model_path: str):
+        if model_path and not os.path.isabs(model_path) and not os.path.isfile(model_path):
+            # 相对路径按仓库根目录解析（与运行时 CWD 无关）
+            resolved = paths.repo_path(model_path)
+            if os.path.isfile(resolved):
+                model_path = resolved
         if not model_path or not os.path.isfile(model_path):
             raise FileNotFoundError(f'模型文件不存在: {model_path!r}')
 
@@ -144,10 +153,7 @@ class YoloDetector(DetectModule, ConfigurableMixin):
         else:
             raise ValueError(f'不支持的模型文件: {model_path}（支持 .pt / .onnx / .engine / .plan / .trt）')
 
-        if override_names:
-            backend.meta.names = override_names
-
-        # 标签档案优先：档案里的标签名 > 本模型标签名 > 全局类别名覆盖 > 模型自带
+        # 标签名来源：档案里的标签名 > 本模型标签名 > 模型自带
         profile = self._profile_for(model_path)
         names_text = profile.get('names') or self.label_names
         if names_text:

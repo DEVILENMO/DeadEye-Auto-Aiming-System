@@ -12,32 +12,32 @@ import os
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QPixmap
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QMenu,
-    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from deadeye import paths
-from deadeye.ui import i18n, theme
+from deadeye.ui import i18n
+from deadeye.ui.app_settings_page import AppSettingsPage
 from deadeye.ui.param_form import ParamForm
 from deadeye.ui.widgets import NavItem
 
 RAIL_WIDTH = 268
+APP_STAGE = 'app'   # 程序设置页 id（不属于检测流水线 STAGES）
 
 
 class PipelinePanel(QWidget):
     stageSelected = Signal(str)
     moduleChanged = Signal(str, str)          # stage_id, class_name
     paramChanged = Signal(str, str, str, object)  # stage_id, class_name, key, value
-    moduleVisibilityChanged = Signal(str, bool)   # stage_id, visible
+    appHotkeyChanged = Signal(str, str)       # action('aim'), key name
     themeChanged = Signal(str)
     languageChanged = Signal(str)
 
@@ -49,7 +49,6 @@ class PipelinePanel(QWidget):
         params: dict[str, dict[str, Any]],
         theme_mode: str = 'system',
         parent: QWidget | None = None,
-        visible: dict[str, bool] | None = None,
     ):
         super().__init__(parent)
         self._lang = lang
@@ -58,21 +57,10 @@ class PipelinePanel(QWidget):
         self.params = params
         self._theme_mode = theme_mode
         self._stage = 'input'
+        self._hotkey_names: dict[str, str] = {'aim': 'f6'}
         self._nav_items: dict[str, NavItem] = {}
         self._forms: dict[str, ParamForm] = {}
         self._states: dict[str, str] = {sid: 'idle' for sid, *_ in i18n.STAGES}
-        # 左栏可见性：只影响界面显示，流水线照常工作
-        self._visible: dict[str, bool] = {sid: True for sid, *_ in i18n.STAGES}
-        for stage_id, flag in (visible or {}).items():
-            if stage_id in self._visible:
-                self._visible[stage_id] = bool(flag)
-        if not any(self._visible.values()):  # 不允许全部隐藏
-            self._visible[i18n.STAGES[0][0]] = True
-        if not self._visible.get(self._stage, True):
-            # 初始段被隐藏时，落到第一个可见的段
-            self._stage = next(sid for sid, *_ in i18n.STAGES if self._visible.get(sid, True))
-        self._module_actions: dict[str, QAction] = {}
-        self._syncing_menu = False
 
         self._build()
 
@@ -121,50 +109,25 @@ class PipelinePanel(QWidget):
         brand_row.addLayout(brand_text, 1)
         layout.addLayout(brand_row)
 
+        # 程序设置入口：放左栏最上方，齿轮图标 + 标题 + 副标题说明
+        app_item = NavItem(APP_STAGE, 0, self)
+        app_item.clicked.connect(self._on_nav_clicked)
+        app_item.set_index('⚙')
+        self._nav_items[APP_STAGE] = app_item
+        layout.addWidget(app_item)
+        layout.addSpacing(6)
+
         self._pipeline_label = QLabel()
         self._pipeline_label.setObjectName('SectionLabel')
-        layout.addSpacing(6)
         layout.addWidget(self._pipeline_label)
 
         for index, (stage_id, *_rest) in enumerate(i18n.STAGES, start=1):
             item = NavItem(stage_id, index, self)
             item.clicked.connect(self._on_nav_clicked)
-            item.visibilityToggled.connect(self._on_visibility_toggled)
             self._nav_items[stage_id] = item
             layout.addWidget(item)
 
-        # 模块可见性：眼睛按钮的快捷入口之外，这里是隐藏后的恢复入口
-        self._modules_label = QLabel()
-        self._modules_label.setObjectName('Muted')
-        self._modules_button = QPushButton()
-        self._modules_button.setObjectName('RailMenu')
-        self._modules_button.setMenu(self._build_modules_menu())
-        layout.addWidget(self._pair_row(self._modules_label, self._modules_button))
-
         layout.addStretch(1)
-
-        # 主题 / 语言
-        self._theme_label = QLabel()
-        self._theme_label.setObjectName('Muted')
-        self._theme_combo = QComboBox()
-        for mode in theme.MODES:
-            self._theme_combo.addItem(i18n.t(self._lang, f'theme_{mode}'), mode)
-        self._theme_combo.setCurrentIndex(max(0, theme.MODES.index(self._theme_mode)))
-        self._theme_combo.currentIndexChanged.connect(
-            lambda _i: self.themeChanged.emit(self._theme_combo.currentData())
-        )
-        layout.addWidget(self._pair_row(self._theme_label, self._theme_combo))
-
-        self._lang_label = QLabel()
-        self._lang_label.setObjectName('Muted')
-        self._lang_combo = QComboBox()
-        for code, name in i18n.LANGUAGES:
-            self._lang_combo.addItem(name, code)
-        self._lang_combo.setCurrentIndex(max(0, [c for c, _ in i18n.LANGUAGES].index(self._lang)))
-        self._lang_combo.currentIndexChanged.connect(
-            lambda _i: self.languageChanged.emit(self._lang_combo.currentData())
-        )
-        layout.addWidget(self._pair_row(self._lang_label, self._lang_combo))
 
         # 快捷键提示
         hotkeys = QFrame()
@@ -185,17 +148,6 @@ class PipelinePanel(QWidget):
 
         self._refresh_rail_texts()
         return rail
-
-    @staticmethod
-    def _pair_row(label: QLabel, combo: QWidget) -> QWidget:
-        row = QWidget()
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        label.setFixedWidth(48)
-        layout.addWidget(label)
-        layout.addWidget(combo, 1)
-        return row
 
     def _build_content(self) -> QWidget:
         content = QWidget()
@@ -241,6 +193,18 @@ class PipelinePanel(QWidget):
             self._form_layout.addWidget(form)
             form.hide()
 
+        # 程序设置页：键位绑定 + 程序级性能参数 + 界面外观（不属于任何流水线段）
+        self._app_page = AppSettingsPage(
+            self._lang, self.params.get('DeadEyeCore', {}),
+            dict(self._hotkey_names),
+            theme_mode=self._theme_mode, parent=self)
+        self._app_page.perfChanged.connect(self._on_app_perf_changed)
+        self._app_page.hotkeyChanged.connect(self._on_app_hotkey_changed)
+        self._app_page.themeChanged.connect(self._on_app_theme_changed)
+        self._app_page.languageChanged.connect(self._on_app_language_changed)
+        self._form_layout.addWidget(self._app_page)
+        self._app_page.hide()
+
         self._refresh_content_texts()
         return content
 
@@ -263,6 +227,18 @@ class PipelinePanel(QWidget):
         return self.selected.get(stage_id, '')
 
     def set_stage(self, stage_id: str) -> None:
+        if stage_id == APP_STAGE:
+            self._stage = stage_id
+            for form in self._forms.values():
+                form.setVisible(False)
+            self._app_page.setVisible(True)
+            for sid, item in self._nav_items.items():
+                item.set_selected(sid == stage_id)
+            self._module_row.setVisible(False)
+            self._refresh_content_texts()
+            self.stageSelected.emit(stage_id)
+            return
+        self._app_page.setVisible(False)
         if stage_id not in self._forms:
             return
         self._stage = stage_id
@@ -310,108 +286,57 @@ class PipelinePanel(QWidget):
         self._lang = lang
         for stage_id, *_ in i18n.STAGES:
             self._rebuild_form(stage_id)
-        old_menu = self._modules_button.menu()
-        self._modules_button.setMenu(self._build_modules_menu())
-        if old_menu is not None:
-            old_menu.deleteLater()
+        self._app_page.rebuild_texts(lang)
         self._refresh_rail_texts()
         self._refresh_nav()
         self._refresh_content_texts()
         self._sync_module_combo()
 
     def values(self, stage_id: str) -> dict[str, Any]:
+        if stage_id == APP_STAGE:
+            return {}
         form = self._forms.get(stage_id)
         return form.values() if form is not None else {}
 
+    # ------------------------------------------------------------ 程序设置页
+    def _on_app_perf_changed(self, key: str, value: Any) -> None:
+        """性能参数写回追踪模块参数（持久化与流水线读取路径不变）。"""
+        self.params.setdefault('DeadEyeCore', {})[key] = value
+        self.paramChanged.emit('tracking', 'DeadEyeCore', key, value)
+
+    def _on_app_hotkey_changed(self, action: str, name: str) -> None:
+        self._hotkey_names = self._app_page.hotkeys()
+        self._refresh_rail_texts()
+        self.appHotkeyChanged.emit(action, name)
+
+    def _on_app_theme_changed(self, mode: str) -> None:
+        self._theme_mode = mode
+        self.themeChanged.emit(mode)
+
+    def _on_app_language_changed(self, lang: str) -> None:
+        self.languageChanged.emit(lang)
+
+    def set_theme_mode(self, mode: str) -> None:
+        self._theme_mode = mode
+        self._app_page.set_theme_mode(mode)
+
+    def app_hotkeys(self) -> dict[str, str]:
+        return self._app_page.hotkeys()
+
+    def set_app_hotkey(self, action: str, name: str) -> None:
+        self._app_page.set_hotkey_display(action, name)
+        self._hotkey_names = self._app_page.hotkeys()
+        self._refresh_rail_texts()
+
     # ------------------------------------------------------------ 内部
-    def _build_modules_menu(self) -> QMenu:
-        """「模块」菜单：勾选 = 显示在左栏，取消勾选 = 从左栏隐藏。"""
-        menu = QMenu(self)
-        self._module_actions = {}
-        header = QAction(i18n.t(self._lang, 'rail_show_in_left'), menu)
-        header.setEnabled(False)
-        menu.addAction(header)
-        menu.addSeparator()
-        for stage_id, *_rest in i18n.STAGES:
-            action = QAction(i18n.stage_title(self._lang, stage_id), menu)
-            action.setCheckable(True)
-            action.setChecked(self._visible.get(stage_id, True))
-            action.toggled.connect(
-                lambda checked, sid=stage_id: self._on_module_action(sid, checked)
-            )
-            menu.addAction(action)
-            self._module_actions[stage_id] = action
-        menu.aboutToShow.connect(self._sync_modules_menu)
-        return menu
-
-    def _sync_modules_menu(self) -> None:
-        """把可见性同步到菜单勾选与按钮文案（程序化改勾选不再回抛信号）。"""
-        self._syncing_menu = True
-        try:
-            for stage_id, action in self._module_actions.items():
-                shown = self.stage_visible(stage_id)
-                action.setChecked(shown)
-                action.setToolTip(
-                    i18n.t(self._lang, 'rail_hide_module' if shown else 'rail_show_module')
-                )
-        finally:
-            self._syncing_menu = False
-        shown = len(self.visible_stages())
-        total = len(self._visible)
-        self._modules_button.setText(f'{shown} / {total} ▾')
-        self._modules_button.setToolTip(i18n.t(self._lang, 'rail_visibility_tip'))
-
-    def _on_module_action(self, stage_id: str, checked: bool) -> None:
-        if self._syncing_menu:
-            return
-        self.set_stage_visible(stage_id, checked)
-
-    def _on_visibility_toggled(self, stage_id: str, visible: bool) -> None:
-        self.set_stage_visible(stage_id, visible)
-
-    # ------------------------------------------------------------ 可见性
-    def stage_visible(self, stage_id: str) -> bool:
-        return bool(self._visible.get(stage_id, True))
-
-    def visible_stages(self) -> list[str]:
-        return [sid for sid, *_ in i18n.STAGES if self.stage_visible(sid)]
-
-    def hidden_stages(self) -> list[str]:
-        return [sid for sid, *_ in i18n.STAGES if not self.stage_visible(sid)]
-
-    def set_stage_visible(self, stage_id: str, visible: bool) -> bool:
-        """切换某个模块在左栏的显示；只影响界面，流水线照常工作。
-
-        返回 False 表示拒绝（未知阶段 / 会把左栏清空）。
-        """
-        if stage_id not in self._visible:
-            return False
-        visible = bool(visible)
-        if visible == self._visible[stage_id]:
-            self._sync_modules_menu()
-            return True
-        if not visible and len(self.visible_stages()) <= 1:
-            self._sync_modules_menu()  # 驳回：左栏至少保留一项
-            return False
-        self._visible[stage_id] = visible
-        self._refresh_nav()
-        self._sync_modules_menu()
-        if not visible and self._stage == stage_id:
-            self.set_stage(self.visible_stages()[0])
-        self.moduleVisibilityChanged.emit(stage_id, visible)
-        return True
-
     def _refresh_rail_texts(self) -> None:
         self._brand.setText('DEADEYE')
         self._brand_sub.setText(i18n.t(self._lang, 'subtitle'))
         self._pipeline_label.setText(i18n.t(self._lang, 'nav_pipeline').upper())
-        self._theme_label.setText(i18n.t(self._lang, 'theme'))
-        self._lang_label.setText(i18n.t(self._lang, 'language'))
-        self._modules_label.setText(i18n.t(self._lang, 'rail_modules'))
         self._hotkey_title.setText(i18n.t(self._lang, 'hotkeys_title'))
-        for line, key in zip(self._hotkey_lines, ('hotkey_pause', 'hotkey_aim')):
-            line.setText(i18n.t(self._lang, key))
-        self._sync_modules_menu()
+        aim_k = str(self._hotkey_names.get('aim', 'f6')).upper()
+        self._hotkey_lines[0].setText(i18n.t(self._lang, 'hotkey_aim_fmt', hotkey=aim_k))
+        self._hotkey_lines[1].setText(i18n.t(self._lang, 'hotkey_aim'))
 
     def _refresh_content_texts(self) -> None:
         self._stage_title.setText(i18n.stage_title(self._lang, self._stage))
@@ -421,13 +346,17 @@ class PipelinePanel(QWidget):
     def _refresh_nav(self) -> None:
         visible_index = 0
         for stage_id, item in self._nav_items.items():
-            visible = self.stage_visible(stage_id)
-            item.setVisible(visible)
-            item.set_visible_in_rail(visible)
-            item.set_eye_tooltip(i18n.t(self._lang, 'rail_hide_module'))
-            if visible:
-                visible_index += 1
-                item.set_index(visible_index)
+            if stage_id == APP_STAGE:
+                # 程序设置页固定显示在顶部，不参与编号
+                item.setVisible(True)
+                item.set_selected(self._stage == APP_STAGE)
+                item.set_texts(i18n.stage_title(self._lang, APP_STAGE),
+                               i18n.stage_desc(self._lang, APP_STAGE))
+                item.set_state('idle', i18n.t(self._lang, 'dot_idle'))
+                continue
+            visible_index += 1
+            item.setVisible(True)
+            item.set_index(visible_index)
             item.set_texts(
                 i18n.stage_title(self._lang, stage_id),
                 i18n.module_label(self._lang, self.selected.get(stage_id, '')),

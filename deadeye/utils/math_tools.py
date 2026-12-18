@@ -55,7 +55,15 @@ class BoxKalmanFilter:
         return self.x[:4].copy()
 
     def update(self, cx: float, cy: float, w: float, h: float) -> np.ndarray:
-        """用观测量修正并返回后验框 (cx, cy, w, h)。"""
+        """用观测量修正并返回后验框 (cx, cy, w, h)。
+
+        修正前先推进一个时间步（predict）。等速模型的速度态只能靠位置-速度
+        交叉协方差从位置观测里学：若 update 不自带 predict，P 的交叉项恒为 0，
+        速度估计永远停在初值 0——漏检帧才 predict 的话，密集跟踪（从不漏检）
+        下速度一直是 0，依赖 kf.x[4:6] 的速度前馈 / 反转检测全部失明。
+        """
+        self.x = self.F @ self.x
+        self.P = self.F @ self.P @ self.F.T + self.Q
         z = np.array([cx, cy, w, h], dtype=np.float64)
         y = z - self.H @ self.x
         s = self.H @ self.P @ self.H.T + self.R

@@ -4,6 +4,7 @@
 设置文件指向假盘由 tests/conftest.py 负责（早于本模块 import）。
 """
 import pytest  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 from deadeye.ui import i18n  # noqa: E402
@@ -19,7 +20,12 @@ def app():
 def window(app):
     win = MainWindow({}, start_listeners=False)
     yield win
+    win.controller._fps_timer.stop()
+    win.controller._save_timer.stop()
+    app.removeEventFilter(win.controller)
     win.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
 
 
 def _exec_module(window):
@@ -33,17 +39,11 @@ def _exec_module(window):
     return panel.class_maps['exec'][name], name
 
 
-def _advanced_module_class():
-    """本机的「高级自动瞄准模块」类；公开仓库里没有 → 返回 None。"""
-    from deadeye.ui.controller import build_module_maps
-    class_maps, _ = build_module_maps({})
-    return class_maps.get('exec', {}).get('AdvancedAutoAimingModule')
-
-
-requires_advanced = pytest.mark.skipif(
-    _advanced_module_class() is None,
-    reason='只有装了本地扩展模块（本机）才有「高级自动瞄准模块」',
-)
+def _expand_advanced(form):
+    """展开「高级设置」折叠栏（k_p 等深度参数收在里面）。没有该栏则忽略。"""
+    toggle = form._group_titles.get('advanced')
+    if toggle is not None:
+        toggle.setChecked(True)
 
 
 def test_window_builds_stages(window):
@@ -51,11 +51,8 @@ def test_window_builds_stages(window):
     assert [panel._nav_items[s].stage_id() for s in ('input', 'detect', 'tracking', 'exec', 'control')] == \
         ['input', 'detect', 'tracking', 'exec', 'control']
     assert panel.current_stage() == 'input'
-    # 流水线顺序 = 数据流顺序（压枪段在执行与控制之间，私有环境才有）
-    assert [sid for sid, *_ in i18n.STAGES] in (
-        ['input', 'detect', 'tracking', 'exec', 'control'],
-        ['input', 'detect', 'tracking', 'exec', 'recoil', 'control'],
-    )
+    # 流水线顺序 = 数据流顺序
+    assert [sid for sid, *_ in i18n.STAGES] == ['input', 'detect', 'tracking', 'exec', 'control']
 
 
 def test_stage_switch_shows_only_that_form(window):
@@ -71,22 +68,25 @@ def test_param_change_and_reset(window):
     panel.set_stage('exec')
     form = panel._forms['exec']
     exec_cls, exec_name = _exec_module(window)
-    default_kp = next(f.default for f in exec_cls.get_config_spec() if f.key == 'k_p')
+    _expand_advanced(form)                               # k_p 在高级折叠栏里
+    key = 'assist_strength' if form.values().get('aim_mode') == 'assist' else 'k_p'
+    default_val = next(f.default for f in exec_cls.get_config_spec() if f.key == key)
     assert form.modified_count() == 0
 
-    form.set_value('k_p', 0.5, emit=True)
+    form.set_value(key, 0.5, emit=True)
     assert form.modified_count() == 1
-    assert panel.params[exec_name]['k_p'] == 0.5
+    assert panel.params[exec_name][key] == 0.5
 
     form.reset_all()
     assert form.modified_count() == 0
-    assert panel.params[exec_name]['k_p'] == default_kp
+    assert panel.params[exec_name][key] == default_val
 
 
 def test_hidden_switch_fields_are_not_in_form(window):
     form = window.panel._forms['exec']
     _exec_cls, exec_name = _exec_module(window)
     keys = set(form.values().keys())
+    # 瞄准与扳机开关都是运行时状态（按住左键 + F6 实时算），不进表单
     assert 'enable_auto_aim' not in keys
     assert 'enable_auto_shoot' not in keys
     # 但它们仍作为启动初始值存在
@@ -96,11 +96,10 @@ def test_hidden_switch_fields_are_not_in_form(window):
 def test_switches_write_startup_values(window):
     controller = window.controller
     _exec_cls, exec_name = _exec_module(window)
-    # 瞄准无常开开关：只随左键按住状态走
+    # 瞄准只随左键按住状态走（运行条已无瞄准/扳机开关指示）
     controller._aim_hold = True
     controller._apply_aim_state()
     assert controller.panel.params[exec_name]['enable_auto_aim'] is True
-    assert window.run_bar._aim is True
     controller._aim_hold = False
     controller._apply_aim_state()
     assert controller.panel.params[exec_name]['enable_auto_aim'] is False
@@ -140,62 +139,31 @@ def test_invalid_model_path_blocks_start(window):
 def test_run_bar_states(window):
     bar = window.run_bar
     lang = window.controller.lang
+    # 全局暂停已移除：running/paused 按钮都是「停止」
     bar.set_state('running')
-    assert bar._run_button.text() == i18n.t(lang, 'btn_pause')
+    assert bar._run_button.text() == i18n.t(lang, 'btn_stop')
     bar.set_state('paused')
-    assert bar._run_button.text() == i18n.t(lang, 'btn_continue')
+    assert bar._run_button.text() == i18n.t(lang, 'btn_stop')
     bar.set_state('idle')
     assert bar._run_button.text() == i18n.t(lang, 'btn_start')
-    # 瞄准开关是指示灯（始终不可交互）；扳机开关在可运行态可编辑
-    assert not bar._aim_row['switch'].isEnabled()
-    assert bar._shoot_row['switch'].isEnabled()
     bar.set_state('starting')
-    assert not bar._shoot_row['switch'].isEnabled()
-    bar.set_state('idle')
 
 
-@requires_advanced
-def test_mode_switch_hides_irrelevant_params_without_losing_values(window):
-    panel = window.panel
-    panel.set_stage('exec')
-    form = panel._forms['exec']
-    _exec_cls, exec_name = _exec_module(window)
-    form.set_value('k_p', 0.5, emit=True)
-    assert not form._rows['k_p'].isHidden()
-    assert form._rows['assist_pull'].isHidden()          # 默认 lock
-    assert form._group_titles['assist'].isHidden()
-
-    form.set_value('aim_mode', 'assist', emit=True)
-    assert form._rows['k_p'].isHidden()
-    assert not form._rows['assist_pull'].isHidden()
-    assert form._group_titles['pid'].isHidden()
-    assert not form._group_titles['assist'].isHidden()
-    # 隐藏行的值仍在：切模式不能丢已调的 PID 值
-    assert form.values()['k_p'] == 0.5
-    assert panel.params[exec_name]['k_p'] == 0.5
-    # 「已修改」只数可见行：此时只有 aim_mode 一项
-    assert form.modified_count() == 1
-
-    form.set_value('aim_mode', 'lock', emit=True)
-    assert not form._rows['k_p'].isHidden()
-    assert form.values()['k_p'] == 0.5
-    assert form.modified_count() == 1                    # 只剩 k_p
-    form.reset_all()
-
-
-@requires_advanced
-def test_choice_row_shows_localized_labels(window):
-    window.controller.set_language('zh')
-    window.panel.set_stage('exec')
-    form = window.panel._forms['exec']
-    combo = form._rows['aim_mode']._combo
-    assert [combo.itemText(i) for i in range(combo.count())] == ['死锁模式', '辅助吸附']
-    assert form.values()['aim_mode'] == 'lock'
-
-    window.controller.set_language('en')
-    combo_en = window.panel._forms['exec']._rows['aim_mode']._combo
-    assert [combo_en.itemText(i) for i in range(combo_en.count())] == ['Lock mode', 'Aim assist']
-    window.controller.set_language('zh')
+def test_run_bar_status_slots(window):
+    """运行条状态槽：模块注册板块 → 轮询刷新 → 清空。"""
+    bar = window.run_bar
+    bar.add_status_group('demo', 'auto_aim', [('demo', 'auto_aim')])
+    bar.set_status('demo', '跟踪中 · 目标[2/?]')
+    assert bar._slots['demo']['value'].text() == '跟踪中 · 目标[2/?]'
+    bar.set_status('demo', '')
+    assert bar._slots['demo']['value'].text() == '—'
+    # 重复注册忽略；语言切换重译板块标题
+    bar.add_status_group('demo', 'auto_aim', [('demo', 'auto_aim')])
+    assert list(bar._slots) == ['demo']
+    bar.rebuild_texts('zh')
+    assert bar._slots['demo']['label'].text() == '辅助瞄准'
+    bar.clear_status_groups()
+    assert bar._slots == {} and bar._slot_order == []
 
 
 def test_exec_form_shows_live_note_and_keeps_switch_note(window):
@@ -209,24 +177,6 @@ def test_exec_form_shows_live_note_and_keeps_switch_note(window):
                     for f in exec_cls.get_config_spec())
     if has_modes:
         assert i18n.t(window.controller.lang, 'params_live_note') in labels
-
-
-@requires_advanced
-def test_mode_hot_switch_reaches_running_module(window):
-    import types
-    controller = window.controller
-    module = _advanced_module_class()((640, 640), enable_auto_aim=False, enable_auto_shoot=False)
-    controller.core = types.SimpleNamespace(execution_modules=[module], if_paused=False)
-    window.panel.set_stage('exec')
-    form = window.panel._forms['exec']
-    try:
-        form.set_value('aim_mode', 'assist', emit=True)
-        assert module.aim_mode == 'assist'
-        form.set_value('aim_mode', 'lock', emit=True)
-        assert module.aim_mode == 'lock'
-    finally:
-        controller.core = None
-        form.reset_all()
 
 
 def test_label_profile_switches_with_model(window):
@@ -267,3 +217,134 @@ def test_model_labels_field_is_hidden_but_kept(window):
     assert 'label_names' in form.values()
     assert 'label_track' in form.values()
     assert ('YoloDetector', 'model_labels') in i18n.HIDDEN_FIELDS
+
+
+def test_hotkey_change_updates_rail_hint(window):
+    """程序设置页改热键后，左栏快捷键提示卡同步更新。"""
+    panel = window.panel
+    panel.set_stage('app')
+    panel._app_page._on_hotkey('aim', 'f8')
+    assert 'F8' in panel._hotkey_lines[0].text()
+
+
+def test_basic_vs_advanced_fold_across_stages(window):
+    """公开模块：直观常用参数留在基础板块，技术/底层参数全部折进默认收起的高级栏。"""
+    panel = window.panel
+
+    # input: SimpleScreenShotCamera
+    panel.set_stage('input')
+    panel.set_module('input', 'SimpleScreenShotCamera')
+    f_in = panel._forms['input']
+    for k in ('monitor', 'view_width', 'view_height'):
+        assert not f_in._is_in_collapsed_fold(k)
+    assert f_in._is_in_collapsed_fold('capture_backend')
+
+    # detect: YoloDetector
+    panel.set_stage('detect')
+    panel.set_module('detect', 'YoloDetector')
+    f_yolo = panel._forms['detect']
+    for k in ('model_path', 'label_names', 'label_track', 'conf_threshold'):
+        assert not f_yolo._is_in_collapsed_fold(k)
+    for k in ('iou_threshold', 'max_dets', 'device', 'use_tensorrt_ep', 'use_cuda_graph'):
+        assert f_yolo._is_in_collapsed_fold(k)
+
+    # detect: AimLabColorDetector
+    panel.set_module('detect', 'AimLabColorDetector')
+    f_color = panel._forms['detect']
+    assert not f_color._is_in_collapsed_fold('hue_tolerance')
+    for k in ('min_area_px', 'sat_min', 'val_min', 'max_aspect_ratio', 'min_fill_ratio'):
+        assert f_color._is_in_collapsed_fold(k)
+    panel.set_module('detect', 'YoloDetector')
+
+    # tracking: DeadEyeCore（全部算法门控在高级栏内，顶部给出默认推荐提示）
+    panel.set_stage('tracking')
+    f_trk = panel._forms['tracking']
+    for k in ('match_iou_threshold', 'max_missed_frames', 'min_hits_to_confirm'):
+        assert f_trk._is_in_collapsed_fold(k)
+    trk_labels = [w.text() for w in f_trk.findChildren(QLabel)]
+    assert i18n.t(window.controller.lang, 'all_in_advanced_note') in trk_labels
+
+    # control: DriverMouseController（如果本机存在）
+    if 'DriverMouseController' in panel.class_maps.get('control', {}):
+        panel.set_stage('control')
+        panel.set_module('control', 'DriverMouseController')
+        f_ctl = panel._forms['control']
+        for k in ('device_path', 'strict', 'fallback'):
+            assert f_ctl._is_in_collapsed_fold(k)
+        ctl_labels = [w.text() for w in f_ctl.findChildren(QLabel)]
+        assert i18n.t(window.controller.lang, 'all_in_advanced_note') in ctl_labels
+
+
+def test_min_target_size_preview_overlay(window):
+    """调整最小目标尺寸时在主窗口中心显示 3 秒 1:1 站姿小人预览浮层。"""
+    overlay = window.size_preview
+    controller = window.controller
+
+    assert overlay.isHidden()
+
+    # 无关参数不触发预览
+    controller._on_param_changed('exec', 'YoloDetector', 'conf_threshold', 0.45)
+    assert overlay.isHidden()
+
+    # 调整辅瞄最小尺寸 → 中心显示 1:1 预览并开启 3 秒计时
+    controller._on_param_changed('exec', 'YoloDetector', 'min_target_size_auto', 64.0)
+    assert not overlay.isHidden()
+    assert overlay._size_px == pytest.approx(64.0)
+    assert overlay._timer.isActive()
+    assert overlay._timer.interval() == 3000
+    dpr = max(1.0, float(overlay.devicePixelRatioF()))
+    assert overlay.preview_box_logical_size() == pytest.approx((32.0 / dpr, 64.0 / dpr))
+    cx = overlay.x() + overlay.width() * 0.5
+    cy = overlay.y() + overlay.height() * 0.5
+    assert abs(cx - window.width() * 0.5) <= 2.0
+    assert abs(cy - window.height() * 0.5) <= 2.0
+    assert not overlay.grab().isNull()
+
+    # 调整扳机最小尺寸 → 更新数值与标题并继续渲染
+    controller._on_param_changed('exec', 'YoloDetector', 'min_target_size_trigger', 48.0)
+    assert not overlay.isHidden()
+    assert overlay._size_px == pytest.approx(48.0)
+    assert not overlay.grab().isNull()
+
+    # 设为 0（关闭过滤）→ 展示关闭提示并正常渲染
+    controller._on_param_changed('exec', 'YoloDetector', 'min_target_size_auto', 0.0)
+    assert not overlay.isHidden()
+    assert overlay._size_px == pytest.approx(0.0)
+    assert not overlay.grab().isNull()
+
+    # 3 秒计时器到期后自动隐藏
+    overlay._timer.timeout.emit()
+    assert overlay.isHidden()
+
+    overlay._timer.stop()
+    overlay.hide()
+
+
+def test_theme_and_language_live_in_app_settings_page(window, app):
+    """主题与语言设置在「程序设置」页里，左栏不再摆放这两个下拉框。"""
+    panel = window.panel
+    assert not hasattr(panel, '_theme_combo')
+    assert not hasattr(panel, '_lang_combo')
+
+    panel.set_stage('app')
+    app_page = panel._app_page
+
+    try:
+        idx_dark = app_page._theme_combo.findData('dark')
+        assert idx_dark >= 0
+        app_page._theme_combo.setCurrentIndex(idx_dark)
+        assert window.controller.theme_mode == 'dark'
+        assert window.controller.settings_payload()['theme'] == 'dark'
+
+        idx_en = app_page._lang_combo.findData('en')
+        assert idx_en >= 0
+        app_page._lang_combo.setCurrentIndex(idx_en)
+        assert window.controller.lang == 'en'
+        assert app_page._theme_combo.itemText(0) == i18n.t('en', 'theme_system')
+
+        window.controller.set_language('zh')
+        window.controller.set_theme('system')
+        assert app_page._lang_combo.currentData() == 'zh'
+        assert app_page._theme_combo.currentData() == 'system'
+    finally:
+        app.setStyleSheet('')

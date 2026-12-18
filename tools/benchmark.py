@@ -29,7 +29,7 @@ from deadeye.detection_module.postprocess import decode_detections  # noqa: E402
 from deadeye.detection_module.preprocess import Letterboxer  # noqa: E402
 
 DEFAULT_VIDEO = paths.res_path('videos', 'aimlab_test.mp4')
-DEFAULT_IMAGE = paths.res_path('images', 'apex_test1.png')
+DEFAULT_IMAGE = paths.res_path('images', 'aimlab_cyan_ball.png')
 
 
 def load_frames(video_path: str, count: int, target_size: int) -> list[np.ndarray]:

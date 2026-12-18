@@ -72,9 +72,13 @@ class SimplePidAimModule(ExecutionModule, ConfigurableMixin):
         max_output: float = DEFAULT_MAX_OUTPUT,
         aim_range: float = DEFAULT_AIM_RANGE,
         mouse_controller=None,
+        monitor_origin=None,
     ):
         super().__init__()
-        self.view_range_start = self.calculate_view_range_start_pos(view_range)
+        # 所选显示器（截屏相机）的左上角；None = 主屏（保持旧行为）
+        self.monitor_origin = monitor_origin
+        self.view_range_start = self.calculate_view_range_start_pos(
+            view_range, monitor_origin=monitor_origin or (0, 0))
 
         # 鼠标控制模块：优先用界面注入的（用户在「控制」段选的那个）
         self.mouse_controller = mouse_controller if mouse_controller is not None else SimpleMouseController()

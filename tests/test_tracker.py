@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from deadeye.base.modules import Target
 from deadeye.core.target_tracker import TargetTracker, iou_matrix
 from deadeye.utils.math_tools import BoxKalmanFilter
 
@@ -144,11 +145,78 @@ def test_moving_target_tracking_smooths_noise():
 # ---------------------------------------------------------------- KF
 
 def test_box_kalman_filter_converges_to_constant_velocity():
+    """密集跟踪（每帧都命中）下速度也要学得出来。
+
+    生产语义：命中帧只调 update()，update 内部自带一次 predict；
+    漏检帧才调 predict()。这里必须照这个语义调用——再额外 predict 一次
+    会变成一帧推进两步，速度只学到一半。
+    """
     kf = BoxKalmanFilter(0, 0, 50, 50)
     for i in range(1, 30):
         cx = i * 10.0
-        kf.predict()
         kf.update(cx, 0, 50, 50)
     cx, cy, w, h = kf.predict()
     assert cx == pytest.approx(300.0, abs=5.0)  # 速度已学到 ~10/帧
     assert w == pytest.approx(50.0, abs=1.0)
+
+
+def test_target_raw_box_tracks_latest_observation():
+    """Target 命中时同步更新 raw_*，漏检 predict() 不覆盖 raw_*。"""
+    t = Target(0, 1, (10, 20), (50, 80))
+    assert t.raw_left_top == (10, 20)
+    assert t.raw_right_bottom == (50, 80)
+
+    t.update_position((100, 120), (140, 180))
+    assert t.raw_left_top == (100, 120)
+    assert t.raw_right_bottom == (140, 180)
+    assert t.missed_frames == 0
+
+    t.predict()
+    assert t.missed_frames == 1
+    assert t.raw_left_top == (100, 120)
+    assert t.raw_right_bottom == (140, 180)
+
+
+def test_dead_eye_core_fetches_fresh_frame_after_pacing():
+    """DeadEyeCore 限速先等节拍、再抓最新帧，进入推理时的画面陈旧时间远小于限速间隔。"""
+    import threading
+    import time
+    from deadeye.base.modules import BaseCamera, DetectModule
+    from deadeye.core.dead_eye_core import DeadEyeCore
+
+    ages_ms = []
+    done = threading.Event()
+
+    class StampCamera(BaseCamera):
+        def get_image(self):
+            return time.perf_counter()
+
+        def on_exit(self):
+            pass
+
+    class StampDetector(DetectModule):
+        def __init__(self):
+            self.count = 0
+
+        def target_detect(self, img):
+            ages_ms.append((time.perf_counter() - float(img)) * 1000.0)
+            self.count += 1
+            if self.count >= 4:
+                done.set()
+            return []
+
+    core = DeadEyeCore(
+        StampCamera(),
+        StampDetector(),
+        execution_modules=[],
+        inference_fps_limit=50,   # 20ms 间隔
+    )
+    try:
+        assert done.wait(timeout=3.0), 'DeadEyeCore 未在超时内完成 4 帧'
+    finally:
+        core.on_exit()
+
+    # 限速 20ms 时，若旧实现先抓图再睡 20ms，第 2~4 帧陈旧时间会 >= 18ms；
+    # 先等节拍再抓图，每帧画面陈旧时间应当远小于 20ms（正常 < 8ms）
+    assert len(ages_ms) >= 4
+    assert max(ages_ms[1:4]) < 8.0, f'画面陈旧时间过大: {ages_ms}'

@@ -76,10 +76,50 @@ QLabel { background: transparent; }
 #H2 { font-size: 14px; font-weight: 600; }
 #Muted { color: $text_muted; }
 #Hint { color: $text_muted; font-size: 12px; }
-#GroupTitle { color: $text_muted; font-size: 12px; font-weight: 600; }
+#GroupTitle { color: $text; font-size: 13px; font-weight: 600; }
+#SectionDesc { color: $text_muted; font-size: 12px; }
+#SubGroupTitle { color: $text_muted; font-size: 12px; font-weight: 600; padding-top: 6px; }
+#SectionCard, #FoldCard { background: $panel; border: 1px solid $border; border-radius: 10px; }
+#SectionHeader { border-bottom: 1px solid $border; }
+#SubDivider { background: $border; border: none; max-height: 1px; }
+#FormTabBar { background: $panel_alt; border: 1px solid $border; border-radius: 9px; }
+QPushButton#FormTab {
+    background: transparent; border: 1px solid transparent; border-radius: 7px;
+    padding: 6px 14px; color: $text_muted; font-weight: 600;
+}
+QPushButton#FormTab:hover { color: $text; background: $hover; }
+QPushButton#FormTab[active="true"] { background: $panel; color: $accent; border-color: $border; }
+QToolButton#AdvancedToggle {
+    background: transparent; border: none; color: $text;
+    font-size: 13px; font-weight: 600; padding: 8px 12px; text-align: left;
+}
+QToolButton#AdvancedToggle:hover { color: $accent; }
+QPushButton#MiniBtn {
+    background: $panel_alt; border: 1px solid $border; border-radius: 6px;
+    padding: 3px 10px; font-size: 12px; color: $text_muted;
+}
+QPushButton#MiniBtn:hover { color: $accent; border-color: $accent; }
+QPushButton#MiniBtn[active="true"] {
+    background: $selection; color: $accent; border-color: $accent;
+}
 #SectionLabel { color: $text_muted; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
 #FpsValue { font-size: 22px; font-weight: 700; }
 #FpsLabel { color: $text_muted; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
+#StatusGroup { background: $panel; border: 1px solid $border; border-radius: 10px; }
+#StatusGroupInner { background: transparent; }
+#StatusCell { background: transparent; }
+#PanelTitle { color: $text_muted; font-size: 11px; font-weight: 700; letter-spacing: 1.5px; }
+#GroupDot { color: $border_strong; font-size: 11px; }
+#GroupDot[runState="running"] { color: $ok; }
+#GroupDot[runState="starting"] { color: $accent; }
+#PanelRule { background: $border; border: none; }
+#SlotValue { color: $text; font-size: 19px; font-weight: 700; min-height: 24px; }
+#SlotValue[dense="true"] { font-size: 15px; }
+#SlotValue[tone="neutral"] { color: $text; }
+#SlotValue[tone="ok"] { color: $ok; }
+#SlotValue[tone="warn"] { color: $warn; }
+#SlotValue[tone="err"] { color: $err; }
+#SlotLabel { color: $text_muted; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
 
 #NavItem { background: transparent; border: 1px solid transparent; border-radius: 8px; }
 #NavItem:hover { background: $hover; }
@@ -99,6 +139,11 @@ QPushButton#Danger:hover { background: $err_bg; }
 QPushButton#Danger:disabled { color: $text_muted; border-color: $border; }
 QPushButton#ResetBtn { background: transparent; border: none; color: $text_muted; padding: 2px 6px; font-size: 12px; }
 QPushButton#ResetBtn:hover { color: $accent; }
+QToolButton#HelpBtn {
+    background: $panel_alt; border: 1px solid $border; border-radius: 9px;
+    color: $text_muted; font-size: 11px; padding: 0px;
+}
+QToolButton#HelpBtn:hover { border-color: $accent; color: $accent; }
 QPushButton#RailMenu {
     background: $panel_alt; border: 1px solid $border; border-radius: 6px;
     padding: 4px 8px; min-height: 22px; text-align: left;
@@ -124,18 +169,8 @@ QSlider::handle:horizontal { background: $text; width: 12px; margin: -5px 0; bor
 QSlider::handle:horizontal:hover { background: $accent; }
 QSlider::handle:horizontal:disabled { background: $border_strong; }
 
-#ParamRow { border-left: 3px solid transparent; border-radius: 6px; }
-#ParamRow[modified="true"] { border-left-color: $modified; background: $row_modified; }
+#ParamRow { border-radius: 6px; }
 #ParamRow[invalid="true"] QLineEdit { border-color: $err; }
-
-#Pill {
-    background: $panel_alt; color: $text_muted; border: 1px solid $border;
-    border-radius: 10px; padding: 2px 10px; font-size: 12px; font-weight: 600;
-}
-#Pill[state="running"], #Pill[state="on"] { color: $ok; border-color: $ok; }
-#Pill[state="paused"] { color: $warn; border-color: $warn; }
-#Pill[state="failed"] { color: $err; border-color: $err; }
-#Pill[state="starting"] { color: $accent; border-color: $accent; }
 
 QScrollArea { border: none; background: transparent; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }

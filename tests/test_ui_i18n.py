@@ -6,10 +6,12 @@ from deadeye.ui.controller import build_module_maps
 
 
 def _all_configurable_classes():
+    seen: set[type] = set()
     class_maps, _selected = build_module_maps({})
     for stage_map in class_maps.values():
         for cls in stage_map.values():
-            if issubclass(cls, ConfigurableMixin):
+            if issubclass(cls, ConfigurableMixin) and cls not in seen:
+                seen.add(cls)
                 yield cls
 
 
@@ -46,8 +48,9 @@ def test_every_field_has_bilingual_label_and_valid_group():
 
 
 def test_module_names_cover_all_modules():
+    names: set[str] = set()
     class_maps, _selected = build_module_maps({})
-    names = {name for stage_map in class_maps.values() for name in stage_map}
+    names.update(name for stage_map in class_maps.values() for name in stage_map)
     assert names <= set(i18n.MODULE_NAMES), f'缺模块显示名: {names - set(i18n.MODULE_NAMES)}'
 
 

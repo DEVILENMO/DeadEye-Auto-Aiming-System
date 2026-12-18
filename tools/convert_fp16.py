@@ -12,7 +12,7 @@ keep_io_types=True 保持模型输入输出为 FP32：
 - 数值敏感算子（Sigmoid/Softmax/ReduceMax 等）由转换器的默认 block list 保留 FP32。
 
 用法：
-    python tools/convert_fp16.py weights/apex_v11s_320.onnx
+    python tools/convert_fp16.py weights/best.onnx
     python tools/convert_fp16.py weights/            # 目录下全部 onnx
 """
 import argparse

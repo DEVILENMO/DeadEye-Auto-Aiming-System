@@ -8,7 +8,10 @@ import inspect
 import pkgutil
 
 
-def discover_subclasses(package_name: str, base_class: type) -> dict[str, type]:
+def discover_subclasses(
+    package_name: str,
+    base_class: type | tuple[type, ...],
+) -> dict[str, type]:
     """
     扫描 package_name 及其子模块，收集继承 base_class 的类。
     会跳过导入失败的模块（例如缺少可选依赖）。
@@ -19,10 +22,12 @@ def discover_subclasses(package_name: str, base_class: type) -> dict[str, type]:
     except Exception:
         return result
 
+    bases = base_class if isinstance(base_class, tuple) else (base_class,)
+
     def collect_from_module(mod):
         for _, obj in inspect.getmembers(mod, inspect.isclass):
             try:
-                if obj is base_class:
+                if obj in bases:
                     continue
                 # 下划线开头的是模块内部的私有实现（如本地驱动的兜底子类），
                 # 不该作为可选项出现在界面上

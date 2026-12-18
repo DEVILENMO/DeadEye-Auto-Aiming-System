@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 DEMO_PARAMS = {
     'SimplePidAimModule': {'k_p': 0.45, 'deadzone': 2.0},
-    'YoloDetector': {'conf_threshold': 0.6, 'model_path': 'weights/apex_v11s_256.onnx'},
+    'YoloDetector': {'conf_threshold': 0.6, 'model_path': 'weights/best.pt'},
     'SimpleScreenShotCamera': {'view_width': 640, 'view_height': 640},
 }
 
@@ -37,8 +37,6 @@ def main() -> int:
     parser.add_argument('--lang', default='zh', choices=['zh', 'en'])
     parser.add_argument('--offscreen', action='store_true', help='无头渲染（不弹窗）')
     parser.add_argument('--modes', default='dark,light', help='逗号分隔：dark,light')
-    parser.add_argument('--aim-modes', default='lock,assist',
-                        help='逗号分隔：执行段的瞄准模式（lock,assist）')
     args = parser.parse_args()
 
     os.environ.setdefault(
@@ -49,6 +47,10 @@ def main() -> int:
         os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 
     from PySide6.QtWidgets import QApplication
+
+    def flush_layout():
+        app.processEvents()
+        app.processEvents()
 
     from deadeye.ui import theme
     from deadeye.ui.controller import build_module_maps
@@ -78,48 +80,23 @@ def main() -> int:
         window = MainWindow(dict(data), start_listeners=False)
         window.resize(1180, 860)
         window.show()
-        app.processEvents()
+        flush_layout()
 
-        for stage in ('input', 'detect', 'tracking', 'exec', 'control'):
+        for stage in ('input', 'detect', 'tracking', 'exec'):
+            if stage not in window.panel._forms:
+                continue
             window.panel.set_stage(stage)
-            app.processEvents()
+            flush_layout()
             path = os.path.join(args.out, f'{mode}_{stage}.png')
             window.grab().save(path)
             print('saved', path)
-
-        # 执行段的两种瞄准模式（模式切换会收起无关参数；只有带模式切换的模块才有）
-        exec_form = window.panel._forms['exec']
-        if 'aim_mode' in exec_form._rows:
-            for aim_mode in [m.strip() for m in args.aim_modes.split(',') if m.strip()]:
-                window.panel.set_stage('exec')
-                form = window.panel._forms['exec']
-                form.set_value('aim_mode', aim_mode, emit=True)
-                if aim_mode == 'assist':
-                    form.set_value('assist_pull', 8.0, emit=True)
-                    form.set_value('assist_stick', 0.3, emit=True)
-                app.processEvents()
-                path = os.path.join(args.out, f'{mode}_exec_{aim_mode}.png')
-                window.grab().save(path)
-                print('saved', path)
-
-        # 隐藏若干模块后的左栏（隐藏只影响界面，流水线照常）
-        window.panel.set_stage('exec')
-        window.panel.set_stage_visible('detect', False)
-        window.panel.set_stage_visible('tracking', False)
-        app.processEvents()
-        path = os.path.join(args.out, f'{mode}_rail_hidden.png')
-        window.grab().save(path)
-        print('saved', path)
-        window.panel.set_stage_visible('detect', True)
-        window.panel.set_stage_visible('tracking', True)
 
         # 运行中状态：只改界面状态，不启动真实流水线
         window.panel.set_stage('exec')
         window.panel.set_all_states('running')
         window.run_bar.set_state('running')
         window.run_bar.set_fps('1234')
-        window.run_bar.set_aim(True)
-        app.processEvents()
+        flush_layout()
         path = os.path.join(args.out, f'{mode}_running.png')
         window.grab().save(path)
         print('saved', path)
