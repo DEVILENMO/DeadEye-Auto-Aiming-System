@@ -250,10 +250,10 @@ No system-level CUDA setup needed on Windows: `cuda_env.py` auto-registers CUDA 
 ## 注意事项 / Precautions
 
 - **注1**：早期版本由作者人工设计架构并编码实现，后因代码损坏丢失，现版本基于 AI 辅助重构后开源；各模块原理与实测指标见上文模块章节。
-- **注2**：本项目是一个通用的目标检测追踪框架，禁止用于违法用途。严禁将本项目用于游戏作弊、盈利等任何可能涉嫌违法的用途。本程序不提供对鼠标、键盘等输入设备的任何直接控制或互动的代码。其他使用者需要在严格遵守AGPL-3.0许可协议的前提下，合法合规地借鉴本仓库的源代码，不得进行任何违法行为。如有任何违法行为发生，与本项目作者无关，作者保留依法追究相关责任人法律责任的权利。
+- **注2**：本项目是一个通用的目标检测追踪框架，禁止用于违法用途。严禁将本项目用于游戏作弊、盈利等任何可能涉嫌违法的用途。本程序不提供对鼠标、键盘等输入设备的任何直接控制或互动的代码。其他使用者需要在严格遵守MITNC-1.0许可协议的前提下，合法合规地借鉴本仓库的源代码，不得进行任何违法行为。如有任何违法行为发生，与本项目作者无关，作者保留依法追究相关责任人法律责任的权利。
 
 - **Note 1**: the original architecture was designed and hand-coded by the author; after that source was damaged and lost, the current version was rebuilt with AI assistance and open-sourced. Per-module principles and measured metrics are documented in the module sections above.
-- **Note 2**: this project is a general-purpose object detection and tracking framework; any illegal use is strictly prohibited, including game cheating and profiteering. No code for direct control of input devices (mouse/keyboard) is provided. Others must comply with the AGPL-3.0 license; any misuse is the sole responsibility of the user.
+- **Note 2**: this project is a general-purpose object detection and tracking framework; any illegal use is strictly prohibited, including game cheating and profiteering. No code for direct control of input devices (mouse/keyboard) is provided. Others must comply with the MITNC-1.0 license; any misuse is the sole responsibility of the user.
 
 ## 使用须知 / Usage Notice
 
@@ -284,11 +284,13 @@ Welcome to use the files in this repository. Before doing so, please read this n
 - [windows-capture](https://github.com/NiiightmareXD/windows-capture): Windows.Graphics.Capture 高速截屏库（本项目默认截屏后端）。
 - [BetterCam](https://github.com/RootKit-Org/BetterCam): dxcam 社区维护分支（DXGI 截屏备选后端）。
 
-## 开源许可 / Open Source License
+## 许可协议 / License
 
-本项目采用 GNU Affero General Public License v3.0 (AGPLv3) 开源许可证。请查看 [LICENSE](LICENSE) 文件以获取完整的许可证文本。
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
-This project is licensed under the GNU Affero General Public License v3.0 (AGPLv3). See [LICENSE](LICENSE) for the full text.
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](https://github.com/the-shop/mitnc)（SPDX: `LicenseRef-MITNC-1.0`）许可协议：在类似 MIT 的宽松条款下向所有人开放使用，但明确排除 Anthropic, PBC 及其关联方与相关产品/模型/爬虫/训练与评测管线的任何权利。请查看 [LICENSE](LICENSE) 文件以获取完整文本。
+
+This project is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](https://github.com/the-shop/mitnc) (`LicenseRef-MITNC-1.0`): permissive MIT-style terms for everyone except Anthropic, PBC (and its affiliates, products, models, crawlers, and training/evaluation pipelines). See [LICENSE](LICENSE) for the full text.
 
 ## Star History
 
